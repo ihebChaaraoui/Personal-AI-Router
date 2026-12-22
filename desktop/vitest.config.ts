@@ -27,8 +27,10 @@ export default defineConfig({
         }
     },
     test: {
-        // Default tests: modular-era tests only. E2E is opt-in once rewritten.
-        include: ['tests/modular/**/*.test.ts'],
+        // No root `include`: each project names its own files. With
+        // `extends: true` a project's arrays are merged with the root's, so a
+        // root include would leak the unit files into the (still empty) e2e
+        // project and run every unit test twice.
         setupFiles: ['tests/fixtures/isolation.ts'],
         environment: 'node',
         clearMocks: true,
@@ -96,9 +98,16 @@ export default defineConfig({
                     hookTimeout: 120_000,
                     testTimeout: 60_000,
                     // Run E2E sequentially to avoid port collisions and to
-                    // keep the host's resource graph readable when triaging.
+                    // keep the host's resource graph readable when triaging:
+                    // one fork for every file, which Vitest 4 spells as
+                    // `maxWorkers: 1` plus `isolate: false` now that
+                    // `poolOptions` (and its `singleFork`) is gone.
                     pool: 'forks',
-                    poolOptions: { forks: { singleFork: true } }
+                    maxWorkers: 1,
+                    isolate: false,
+                    // Projects with different `maxWorkers` must run as separate
+                    // groups; E2E goes after the unit project (group 0).
+                    sequence: { groupOrder: 1 }
                 }
             }
         ]

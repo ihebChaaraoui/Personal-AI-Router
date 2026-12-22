@@ -38,7 +38,7 @@ one, and both report live GPU and memory use throughout.
 | **Architectures** | x64 and arm64 on all three. Windows on ARM is experimental. |
 | **Installers** | Windows `.exe`; Linux `.deb`; macOS `.dmg`. On other Linux distributions, [build from source](docs/building.mdx). |
 | **Mixing nodes** | Windows, Linux, and macOS nodes can all be paired with each other |
-| **Inference engines** | Ollama, LM Studio, and llama.cpp |
+| **Inference engines** | Ollama, LM Studio, llama.cpp, and Colibri |
 
 **PAIR running on a machine does not mean an engine will.** PAIR itself runs on
 any supported Windows, Linux, or macOS machine. Each engine sets its own requirements
@@ -100,7 +100,7 @@ you want by its full filename instead.
   **Settings → Service** and read the status there.
 
 - **Get an engine running.** On the node's card, open **Engine settings** and
-  select **Install** next to Ollama, LM Studio, or llama.cpp. PAIR downloads and
+  select **Install** next to Ollama, LM Studio, llama.cpp, or Colibri. PAIR downloads and
   sets the engine up for you, so nothing needs to be in place beforehand.
 
   ![The Install engines dialog with Ollama downloading, reporting progress as it installs.](docs/assets/onboarding/engine-lifecycle/01-engine-installing.png)
@@ -110,7 +110,11 @@ you want by its full filename instead.
   choice. llama.cpp populates this list from popular GGUF repositories on
   Hugging Face. Type to filter the list, or press Enter to search the wider
   public catalog. Its exact IDs include the repository and quantization, such
-  as `ggml-org/gemma-3-1b-it-GGUF:Q4_K_M`.
+  as `ggml-org/gemma-3-1b-it-GGUF:Q4_K_M`. Colibri lists the models of
+  Colibri's own setup list, DeepSeek V4 Flash and Kimi K3 among them, then the
+  Hugging Face repositories tagged `colibri`, searchable the same way; its models are whole
+  repositories of tens to hundreds of gigabytes, and its launcher needs Python
+  3.10 or newer.
 
   ![A node card with its engine expanded, one model pulling and the Add model button beside the list.](docs/assets/onboarding/getting-started/07-add-model.png)
 
@@ -151,7 +155,7 @@ The reply is ordinary OpenAI-shaped JSON, abbreviated here:
 }
 ```
 
-If you changed a port, or you are using LM Studio or llama.cpp rather than
+If you changed a port, or you are using LM Studio, llama.cpp, or Colibri rather than
 Ollama, copy the URL from **Endpoints → API endpoints** instead of assuming the
 one above. The copied URL includes `/v1`, ready for Hermes and other
 OpenAI-compatible clients. Append `/chat/completions` for the request above.
@@ -199,7 +203,8 @@ Your data means settings, logs, cluster identity and certificates, and any engin
 PAIR installed for you. An engine the uninstaller cannot remove — one still
 holding a file open, say — is left in place rather than stopping the uninstall;
 remove it with its own uninstaller. **Model weights are not touched** — they live in the
-engine's own storage (`~/.ollama`, `~/.llamacpp`, `~/.lmstudio/models`), so
+engine's own storage (`~/.ollama`, `~/.llamacpp`, `~/.lmstudio/models`,
+`~/colibri-models`), so
 removing PAIR does not delete the models you downloaded. Delete those through the
 engine, or by removing its directory. An engine you installed yourself is also
 left alone.
@@ -239,22 +244,25 @@ Each entry assumes the ones before it.
 4. **[Engine settings](docs/engine-settings.mdx)** — change an engine's ports and
    its launch command, on this machine or a paired one, and give a browser access
    to your models.
-5. **[Terminal interface](docs/terminal-interface.mdx)** — the same tasks from a
+5. **[Sandbox policy](docs/sandbox-policy.mdx)** — what an agent may run on a
+   node, the policy that node owns, and what you can see of a paired node's
+   policy before you send it work.
+6. **[Terminal interface](docs/terminal-interface.mdx)** — the same tasks from a
    terminal, for a machine with no desktop environment. Skip it if every machine
    you run has a desktop.
-6. **[Troubleshooting](docs/troubleshooting.mdx)** — worth skimming once before
+7. **[Troubleshooting](docs/troubleshooting.mdx)** — worth skimming once before
    you need it, so you know where the diagnostics live. Alongside it,
    **[Known issues](docs/known-issues.mdx)** lists the significant limitations we
    are already aware of, and
    **[Collecting and sanitizing logs](docs/log-collection.mdx)** covers preparing
    a log you can share.
-7. **[Architecture](docs/architecture.mdx)** — the process model, how a request is
+8. **[Architecture](docs/architecture.mdx)** — the process model, how a request is
    routed, and where the trust boundaries are. Read this before changing
    anything, or if you want to know why PAIR behaves the way it does.
-8. **[Building and running](docs/building.mdx)** — prerequisites, building from
+9. **[Building and running](docs/building.mdx)** — prerequisites, building from
    source, running the services without the desktop application, and writing
    your own client against the JSON-RPC API.
-9. **[Developer guide](docs/developing.mdx)** — read this before contributing:
+10. **[Developer guide](docs/developing.mdx)** — read this before contributing:
    where the code lives, how a change travels through the layers, and the
    conventions the project enforces.
 
@@ -284,6 +292,7 @@ feedback and contributions will help shape priorities.
 ### Engines and integrations
 
 - [x] llama.cpp support.
+- [x] Colibri support (large mixture-of-experts models streamed from disk).
 - [ ] vLLM support.
 - [ ] EXO support.
 - [ ] ComfyUI integration.

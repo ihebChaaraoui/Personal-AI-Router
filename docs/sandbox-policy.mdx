@@ -1,0 +1,233 @@
+{/*
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+*/}
+
+# Sandbox policy in NVIDIA Personal AI Router
+
+Some agents need to run commands, not just ask a model. PAIR gives that
+execution a policy you own on the machine where it runs. Open a node card and
+expand **Sandbox**. The sandbox runs on Linux nodes only: on Windows and macOS
+nodes the card has no **Sandbox** panel, and **Settings** has no **Sandbox**
+card.
+
+- **Policy scope** — the editor covers one scope at a time: the node default, or
+  one engine (**Ollama**, **LM Studio**, **llama.cpp**, **Colibri**). An engine without its
+  own policy inherits the default; saving under an engine scope creates that
+  engine's own policy and never touches the default.
+- **Sandbox enabled** — the switch in the **Sandbox** title row is the
+  node-wide switch; it saves as soon as you flip it. Open the **Policy scope**
+  dropdown on an engine and that provider gets its own switch beside the
+  dropdown. These are not display settings: a provider turned off here has its
+  sandbox jobs refused by the service on that node, and the node-wide switch
+  overrides every provider.
+- **Sandbox runtime** — on Linux, the panel shows whether this machine can
+  actually run sandboxes (Node.js and npm, Podman, the OpenShell gateway,
+  NemoClaw): **Ready**, **Not installed**, or **Needs repair**. A musl
+  distribution (Alpine and friends) or a glibc host older than 2.28 shows **Not
+  supported on this platform** with the reason and a disabled install button;
+  PAIR never falls back to an unconfined run. The first install
+  waits for you to press **Install sandbox runtime**, because it downloads
+  third-party software (NemoClaw and OpenShell from npm, and Node.js when the
+  machine has no recent one). After that, while the sandbox is enabled, PAIR
+  installs and repairs the runtime on its own — at start, and when it finds the
+  runtime broken, for example after a reboot. User-level steps happen on their
+  own, with a spinner in the title row while they run, and the few steps that
+  need root appear as a copy-ready block of commands. **Run with admin prompt**
+  authorizes the whole block with one administrator prompt and resumes the
+  flow; alternatively, run the commands in a terminal and press **Done —
+  recheck**. Root steps are never executed silently. On Fedora Atomic and
+  openSUSE MicroOS-style systems, the packages take effect after a reboot, and
+  the panel says so.
+- **Agent** — once the runtime is **Ready**, ask NemoClaw's agent to do
+  something on this node: type a prompt and select **Run**. The turn runs inside
+  the sandbox under the policy of the scope selected above, with the provider
+  and model saved under **Agent inference**, for as long as the node's job
+  timeout allows (120 seconds unless you raised it). The answer, any
+  diagnostics, the exit status and the duration appear below the prompt for the
+  last ten turns. Each turn also appears in **Jobs** with an **Agent** badge,
+  filed under the provider's engine and model. Prompts and answers are kept on
+  screen only: the service never stores the prompt, the Jobs entry carries
+  neither, and PAIR removes both from its logs. The panel says what is
+  missing when a turn cannot run — no saved model, the scope's provider switch
+  turned off, or no policy for the scope.
+- **Agent job policy** — the sandbox policy as YAML for the selected scope, with
+  its digest shown next to the editor. Edit it and select **Save policy**.
+  Nothing runs until a policy exists: a node with no policy refuses jobs rather
+  than falling back to someone else's defaults. When a scope has no policy yet,
+  the panel shows PAIR's starter policy read-only until you copy it in with
+  **Use starter policy**.
+- **Agent inference** — the provider and model the sandbox's NemoClaw agent runs
+  with, plus the NemoClaw sandbox name. **Provider** lists the engines running on
+  this node; selecting one clears the model, refreshes that engine's model list,
+  and offers the models it reports. Saving hands the selection to NemoClaw on
+  that node; if NemoClaw is missing or refuses it, the panel says so and keeps
+  your choice for when it can be applied.
+- **Internet access** — on by default. It applies NemoClaw's
+  `personal-open-internet` preset to the sandbox, so the agent can reach any
+  public host on ports 80 and 443. Loopback, link-local and cloud-metadata
+  ranges stay blocked, and other ports stay denied. Turn it off to keep the
+  sandbox offline. This is broad public egress: use it only with prompts and data
+  you trust, and narrow it to specific hosts with a policy when you can.
+- **Job environment** — the `NAME=value` pairs handed to every job on this node.
+  These are operational settings, not credentials; the node stores them in plain
+  view, so keep real secrets with the sandbox provider.
+- **Policy on other cluster nodes** — each paired node's policy, its digest, and
+  whether it answered. A node that is down or no longer trusted appears as
+  unreachable with the reason, and never hides the nodes that did answer.
+
+On any other node's card you get that node's policy **read-only**. Policies and
+job environment variables are changed on the node that runs the agent. That is
+also how you tell what a peer would let an agent do before you send it work.
+
+A digest is the short fingerprint under the editor. Two nodes showing the same
+digest hold the same policy; a digest that changes when you save tells you the
+document you saw elsewhere is stale.
+
+## Preferring nodes with a ready sandbox
+
+**Settings > Service > Routing** has a **Prefer nodes with a ready sandbox**
+switch on every system, Windows and macOS included. It is per node: it changes
+where the requests that enter through that machine's endpoints go. When it is
+on, cluster nodes whose sandbox is enabled and **Ready** count as three units
+less loaded than they are, so an idle sandbox node gets the request first and
+another node takes it once the sandbox node is clearly busier. A node that does
+not hold the requested model is skipped as always, and the others stay in the
+list, so nothing fails because no sandbox node is free. The card names the nodes
+that are ready now. Inference itself does not run in the sandbox: the switch only
+steers where requests land.
+
+A node stops counting as ready when its sandbox is turned off, when its runtime
+is found broken (PAIR re-checks every five minutes while the sandbox is on), or
+when its sandbox service stops.
+
+## Turning the sandbox off
+
+Two levels, both on the node that runs the jobs. The **Sandbox enabled** switch
+in the Sandbox title row (or the same switch in **Settings → Sandbox**) turns the
+whole node off; the switch beside the Policy scope dropdown at an engine scope
+turns just that provider off.
+Either way, new sandbox jobs are refused on that node and the Sandbox panel on
+its card hides its editors; the stored policy, job environment and inference
+selection are kept, so turning it back on restores the same configuration.
+Peers are unaffected — the switches only speak for the node they are set on.
+
+## Where the policy applies
+
+The policy is enforced by OpenShell inside the sandbox, not by PAIR. PAIR's job
+is to hold the policy for the node, hand it to OpenShell for each job, and pass
+the node's own limits on top: a timeout, an output cap, an optional allowlist of
+commands, and the job environment. The inference selection is not a permission:
+it only tells NemoClaw which provider and model the sandbox agent should use. The
+internet switch is separate: it applies NemoClaw's own public-egress preset to
+the NemoClaw sandbox, not to jobs PAIR runs under the node policy. Turning it off
+removes that preset, so a sandbox that was already browsing loses the access
+rather than keeping it until its next rebuild. A missing sandbox runtime is an
+error rather than an unconfined run.
+
+A job names the engine it belongs to, and that engine's own policy governs it
+when one exists — so, for example, llama.cpp agent jobs can be pinned tighter
+than Ollama's on the same node. Overrides are complete policies kept as separate
+files beside the default, not patches; a job for an engine without one runs
+under the default. Engines without a policy of their own always track the
+default, so the default stays the one lever for the whole node.
+
+Sandboxed execution needs a container runtime that OpenShell can drive — the
+snap package of Docker on Linux is unsupported, and the working path there is
+rootless Podman with the NemoClaw-managed OpenShell, which the panel's install
+flow sets up. Building and serving the policy itself needs nothing beyond PAIR.
+
+## Linux distribution support
+
+PAIR's setup is distro-aware: it finds the host's package manager and installs
+only the prerequisites that are missing, rather than running a Debian-only
+`apt-get` line on every Linux host.
+
+| Host family | What PAIR installs with | Upstream NemoClaw |
+|---|---|---|
+| Debian, Ubuntu, and derivatives | `apt-get update`, then `apt-get install -y podman lsof binutils zstd iproute2` | Linux path tested on Ubuntu 24.04 |
+| Fedora, RHEL, Rocky, Alma | `dnf install -y podman lsof binutils zstd iproute` (`yum` on older hosts) | Non-Debian distributions listed unsupported; unvalidated |
+| Fedora Atomic (Silverblue, Kinoite, Bazzite) | `rpm-ostree install --idempotent podman lsof binutils zstd iproute`, then reboot | Unvalidated |
+| openSUSE | `zypper --non-interactive install podman lsof binutils zstd iproute2` | Unvalidated |
+| openSUSE MicroOS, Aeon, Kalpa | `transactional-update --non-interactive pkg install podman lsof binutils zstd iproute2`, then reboot | Unvalidated |
+| Arch, Manjaro | `pacman -S --needed --noconfirm podman lsof binutils zstd iproute2` | Unvalidated |
+| Void (glibc) | `xbps-install -Sy podman lsof binutils zstd iproute2` | Unvalidated |
+| Alpine and other musl hosts, or glibc older than 2.28 | Refused before any package command | Unsupported: OpenShell's gateway needs glibc 2.28+ |
+
+The commands are shown in the panel as a copy-ready block and can be authorized
+through the administrator prompt; PAIR never runs them silently. Derivatives
+inherit the right command because detection keys on the package-manager binary,
+not on `/etc/os-release`. Image-based systems get their own tool, because the
+classic package manager they also carry cannot write the read-only root, and the
+panel asks for a reboot before the setup runs again. The `ip` utility is packaged
+as `iproute` on Fedora and RHEL and as `iproute2` everywhere else. A host with
+none of those managers (NixOS, Gentoo, Slackware) is told which prerequisites are
+missing and to use its own package manager, rather than being handed a command
+that cannot run.
+
+The runtime check also works on hosts without a systemd user session (WSL
+without systemd, OpenRC or runit distributions, containers): when
+`systemctl --user` does not answer, PAIR accepts a Podman API socket that is
+already running, and otherwise asks you to start one with
+`podman system service --time=0` instead of failing on `systemctl`.
+
+PAIR runs NemoClaw on gateway port 17670. If you already onboarded a sandbox
+yourself with NemoClaw's default port (8080), the install flow stops before
+onboarding and says so, rather than building a second sandbox next to yours.
+Start PAIR with `NEMOCLAW_GATEWAY_PORT=8080` to use your sandbox, or remove it
+so PAIR onboards its own.
+
+Two upstream limits are worth knowing before you start:
+
+- **NemoClaw's own installer assumes `apt-get`.** PAIR installs NemoClaw's
+  current npm release and prepares the host packages itself, which is why other
+  glibc distributions can get further than NemoClaw's installer would. The npm
+  registry keeps only the latest release, so PAIR does not pin a version that
+  would later disappear. That is PAIR compatibility,
+  not upstream validation: NemoClaw names Ubuntu/Debian as its supported Linux
+  installer path, and other distributions may still hit an untested code path
+  during onboarding.
+- **Alpine, other musl distributions, and glibc older than 2.28 cannot run the
+  gateway.** OpenShell 0.0.116's gateway is a glibc binary (2.28 or newer); its
+  CLI is static, but onboarding still needs the gateway. NemoClaw offers only a
+  Docker-only compatibility container for the old-glibc case, which PAIR's
+  rootless-Podman path does not enable. PAIR checks the host libc up front and
+  reports **Not supported on this platform** for both cases instead of offering
+  a package command that cannot make the sandbox work.
+
+NemoClaw's current release (0.1.0) also requires **Node.js 22.19.0 or newer and npm 10 or newer**.
+Several current distributions ship older versions, and a root-owned npm prefix
+is a common failure, so PAIR does not use distro packages for them: when the
+machine has no suitable Node.js, the install flow downloads the official
+Node.js 24 LTS release for x86_64 or arm64 from nodejs.org, checks it against
+the published checksum, and keeps it in your home directory
+(`~/.local/share/nvidia-pair`), with no administrator rights. On other
+architectures, install a current Node with nvm or another version manager; the
+flow detects it and resumes.
+
+The native rootless Podman path is "tested with limitations" upstream: it needs
+a qualified current-user socket, cgroups v2, bridge networking and DNS, and
+`lsof` on `PATH`. PAIR checks the socket and cgroups v2 and installs `lsof`, but
+NemoClaw's preflight remains the final gate and fails closed. The loopback
+address NemoClaw's gateway uses is lost at every reboot; on a systemd machine,
+PAIR's root commands install a small boot service that restores it, so you
+authorize it once.
+
+The sandbox agent infers through Ollama by default, so the Ollama engine must
+be running in PAIR (or Ollama itself on port 11434) before the install reaches
+the sandbox step; the flow stops and says so otherwise. The model you choose
+under **Agent inference** is the one the sandbox is created with. When the
+NVIDIA Container Toolkit and its CDI spec are installed, the sandbox gets the
+GPU; otherwise it runs on CPU.
+
+## Trust
+
+Reading a peer's policy goes over the same mutual TLS as the rest of cluster
+traffic, restricted to nodes you have paired. The application never holds a
+peer's credentials: it asks the local node, and the local node asks the peer.
+That is why a remote card is read-only, and why a node outside the cluster has
+nothing to show.
+
+For the service surface behind this — the RPC methods, the `/v1/policy` endpoint,
+and the limits a node can set on itself — see
+[`services/nvpair-sandbox/README.md`](../services/nvpair-sandbox/README.md).

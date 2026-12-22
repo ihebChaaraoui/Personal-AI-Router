@@ -13,6 +13,12 @@
 // responsibilities in docs/services-parity.md.
 export const MODULAR_CLUSTER_MANAGER_PORT = 14321
 
+// nvpair-sandbox's cluster-facing policy endpoint (`/v1/policy`), bound by the
+// broker only when the node is clustered. The UI builds peer URLs from cluster
+// membership plus this port; matches `sandboxPolicyPort` in the broker's
+// sandbox.go.
+export const MODULAR_SANDBOX_POLICY_PORT = 14324
+
 export const MODULAR_NODE_INFO_PATH = '/v1/node-info'
 export const MODULAR_OPENAI_API_BASE_PATH = '/v1'
 

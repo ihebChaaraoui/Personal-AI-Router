@@ -125,6 +125,38 @@ func TestReserveCandidate_CombinesPendingPressureAndReservations(t *testing.T) {
 	require.Equal(t, []string{"b", "b", "c"}, got, "GPU-aware reservations")
 }
 
+// The scheduler flags the ranks it discounted for the prefer-sandbox setting;
+// the proxy applies the same discount, so a sandbox node keeps winning until it
+// is more than schedulerwire.SandboxPreferenceBonus load units busier.
+func TestReserveCandidate_DiscountsSandboxPreferredNodes(t *testing.T) {
+	p := prProxy(t)
+	applySnapshot(p, schedulerwire.Priority{
+		Nodes: []string{"sandbox", "plain"},
+		Ranks: []schedulerwire.NodeRank{
+			{ID: "sandbox", Pending: 1, SandboxReady: true, Rank: 0},
+			{ID: "plain", Pending: 0, Rank: 1},
+		},
+	})
+	candidates := reservationCandidates("plain", "sandbox")
+	// Effective loads: sandbox 1-3 = -2, plain 0. Each pick adds one
+	// reservation; a tie goes to the scheduler's order (sandbox first).
+	want := []string{"sandbox", "sandbox", "sandbox", "plain", "sandbox"}
+	for i, id := range want {
+		require.Equal(t, id, reservedID(p, candidates), "pick %d of %v", i+1, want)
+	}
+
+	// Without the flag the same loads pick the idle node first, as before.
+	q := prProxy(t)
+	applySnapshot(q, schedulerwire.Priority{
+		Nodes: []string{"sandbox", "plain"},
+		Ranks: []schedulerwire.NodeRank{
+			{ID: "sandbox", Pending: 1, Rank: 0},
+			{ID: "plain", Pending: 0, Rank: 1},
+		},
+	})
+	assert.Equal(t, "plain", reservedID(q, candidates), "unflagged pick")
+}
+
 func TestSetPrioritySnapshot_ClampsGPUPressure(t *testing.T) {
 	p := prProxy(t)
 	applySnapshot(p, schedulerwire.Priority{

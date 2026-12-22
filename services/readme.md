@@ -12,7 +12,7 @@ node offers and where to reach them.
 
 What a discovered node can actually serve is a separate question, answered after
 discovery. A node may be running [Ollama](https://ollama.com/), LM Studio,
-llama.cpp, any combination, or none, and its model inventory is fetched over
+llama.cpp, [Colibri](https://github.com/JustVugg/colibri), any combination, or none, and its model inventory is fetched over
 HTTP from its engine-manager rather than crammed into mDNS TXT records, which
 are too small to carry it.
 
@@ -35,6 +35,13 @@ occupied. The desktop and TUI expose its managed lifecycle, downloads,
 inventory, and load/unload actions. `--proxy-engines` can still restrict the
 facades a standalone broker or TUI starts.
 
+The Colibri facade is enabled by default too. It exposes OpenAI- and
+Anthropic-compatible traffic on `http://localhost:8000` while the managed
+`coli serve` runs on `8001`. Colibri serves one model per process, from
+`~/colibri-models`: downloads are whole Hugging Face repositories tagged
+`colibri`, and loading a model restarts the server onto it. Its launcher needs
+Python 3.10 or newer.
+
 PAIR ships a graphical UI alongside these services. The UI launches
 **`nvpair-ui-broker`** from the same directory; the broker orchestrates the
 workers and exposes a newline-delimited JSON-RPC 2.0 API over stdio (or a Unix
@@ -43,7 +50,7 @@ see the [root README](../README.md#what-is-supported).
 
 ## Architecture
 
-This tree builds twelve Go binaries. `nvpair-ui-broker` is the parent service and supervises the workers, all spawned at startup — only the scanner is required, and a missing binary for any other leaves the broker running without that capability. `nvpair-proxy` is one worker process that fronts every enabled engine, hosting a facade for each. `nvpair-tui` is a terminal client that launches and supervises its own broker rather than being supervised. Processes communicate via newline-delimited JSON-RPC 2.0 over stdio or, optionally, a Unix socket / Windows named pipe.
+This tree holds thirteen Go component modules and its build scripts stage twelve of them plus the Inference Demo client — see the note under the table below. `nvpair-ui-broker` is the parent service and supervises the workers, all spawned at startup — only the scanner is required, and a missing binary for any other leaves the broker running without that capability. `nvpair-proxy` is one worker process that fronts every enabled engine, hosting a facade for each. `nvpair-tui` is a terminal client that launches and supervises its own broker rather than being supervised. Processes communicate via newline-delimited JSON-RPC 2.0 over stdio or, optionally, a Unix socket / Windows named pipe.
 
 | Binary | Role |
 | --- | --- |
@@ -58,7 +65,18 @@ This tree builds twelve Go binaries. `nvpair-ui-broker` is the parent service an
 | `nvpair-node-settings` | Typed key-value store for per-node preferences. |
 | `nvpair-cluster-manager` | Node identity, PIN pairing, and the trusted-node store. |
 | `nvpair-job-scheduler` | Responsive scheduler combining total node queue depth across engines with smoothed GPU pressure. |
+| `nvpair-sandbox` | Node-owned OpenShell execution policy, job environment, and sandboxed job runs; serves its policy to pinned cluster peers over mTLS. |
 | `nvpair-tui` | Terminal interface for headless and SSH operation; launches and supervises its own broker. |
+
+`build.sh` and `build.bat` build a fixed list of components and read each one's
+version from `versions.json`. `nvpair-sandbox` is in neither yet, so those
+scripts do not stage it; it is built into `desktop/cli-bin/` by
+`npm run build:modular-binaries` instead, which compiles every entry of
+`MODULAR_RUNTIME_BINARIES` and stamps a missing version as `0.0.0`. Adding the
+component to `versions.json` is a hand edit that needs the release-intent
+override (see `scripts/release-intent/README.md`), and it must land together
+with the `build.sh` and `build.bat` entries, or CI's staged-binaries check
+fails.
 
 Shared code lives in the local `shared/` Go module (imported as `nvpair-shared/…`, replaced via `replace nvpair-shared => ../shared`). It provides logging, wire types, JSON-RPC and IPC, discovery records, mDNS, network monitoring, stable node identity, application data paths, and cluster trust helpers.
 
@@ -70,7 +88,7 @@ configuration.
 
 The broker feeds every accepted local or peer workload transition plus compact
 GPU telemetry to the scheduler. Queued and running work is counted by destination
-node across Ollama, LM Studio, and llama.cpp together. Fresh maximum-GPU
+node across Ollama, LM Studio, llama.cpp, and Colibri together. Fresh maximum-GPU
 utilization is smoothed into pressure 0–3; missing or stale telemetry is
 neutral. Rankings use `pending + gpuPressure`, and each facade adds local
 reservations before choosing, so bursts spread without waiting for workload
@@ -90,13 +108,14 @@ nvpair-engine-manager/   Local and remote inference-engine control plane
 nvpair-node-settings/    Per-node preferences store
 nvpair-cluster-manager/  Node pairing / trust service
 nvpair-job-scheduler/    Cluster job scheduler
+nvpair-sandbox/          Node-owned sandbox policy, job env, sandboxed job runs
 nvpair-tui/              Terminal interface for headless / SSH operation
 shared/                   Shared Go module (nvpair-shared/…)
 eap-noob/                 EAP-NOOB implementation used by cluster pairing
 tests/                    Cross-process integration tests (separate go.mod)
 versions.json             Single source of truth for every component version
-build.bat                 Builds all twelve binaries (Windows)
-build.sh                  Builds all twelve binaries (Linux)
+build.bat                 Builds the staged binaries from versions.json (Windows)
+build.sh                  Builds the staged binaries from versions.json (Linux)
 VERSIONING.md             SemVer rules and version-bump workflow
 ```
 
@@ -201,7 +220,7 @@ cd shared
 go test ./...
 ```
 
-**Every one of the twelve binaries has tests**, as do `shared/` and
+**Every one of the thirteen component modules has tests**, as do `shared/` and
 `eap-noob/`. Depth varies with how much behaviour a component carries:
 `nvpair-engine-manager` and `nvpair-cluster-manager` have the largest suites,
 while a component with one test file may still hold twenty test functions in it.

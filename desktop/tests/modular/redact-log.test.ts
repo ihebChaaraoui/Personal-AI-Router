@@ -96,4 +96,36 @@ describe('redactSensitiveLogText', () => {
         expect(elapsed).toBeLessThan(500)
         expect(out.includes('a'.repeat(100))).toBe(false)
     })
+
+    it('redacts a sandbox agent turn: the answer and job output are message content', () => {
+        const frame = JSON.stringify({
+            jsonrpc: '2.0',
+            id: 12,
+            result: {
+                id: 'job-1',
+                kind: 'agent',
+                exitCode: 0,
+                stdout: 'the model answer',
+                stderr: 'tool trace',
+                timedOut: false
+            }
+        })
+
+        const out = redactSensitiveLogText(frame)
+
+        expect(out).not.toContain('the model answer')
+        expect(out).not.toContain('tool trace')
+        // The job's identity and outcome stay for support.
+        expect(out).toContain('job-1')
+        expect(out).toContain('"exitCode":0')
+    })
+
+    it('redacts a prompt echoed on a request frame', () => {
+        const out = redactSensitiveLogText(
+            JSON.stringify({ method: 'sandbox:agent-run', params: { prompt: 'secret plan' } })
+        )
+
+        expect(out).not.toContain('secret plan')
+        expect(out).toContain('sandbox:agent-run')
+    })
 })

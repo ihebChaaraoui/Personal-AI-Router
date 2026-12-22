@@ -102,6 +102,10 @@ interface ModularNode {
     // invited into another).
     trusted: boolean
     clustered: boolean
+    // The node advertises a sandbox that is on with a Ready runtime (broker
+    // `AvailableNode.sandboxReady`, from its sr discovery marker). Broker-only,
+    // kept across proxy merges like `trusted` / `clustered`.
+    sandboxReady: boolean
     nodeInfoPort: number
     nodeInfoUp: boolean
     // The node's own ranked candidate list from broker discovery
@@ -168,7 +172,8 @@ function emptyEngines(): Record<ProxyEngine, EnginePresence> {
     return {
         ollama: emptyPresence(),
         'lm-studio': emptyPresence(),
-        'llama-cpp': emptyPresence()
+        'llama-cpp': emptyPresence(),
+        colibri: emptyPresence()
     }
 }
 
@@ -380,6 +385,7 @@ function parseWorkload(value: JsonValue | undefined): Workload | null {
     }
     const scheduledOn = nullableStringValue(obj.scheduledOn)
     if (scheduledOn) workload.scheduledOn = scheduledOn
+    if (obj.kind === 'agent') workload.kind = 'agent'
     return workload
 }
 
@@ -725,6 +731,7 @@ function parseProxyNode(params: JsonValue | undefined, engine: ProxyEngine): Mod
         // the broker last reported (see mergeNode).
         trusted: false,
         clustered: false,
+        sandboxReady: false,
         // The proxy `node/*` payload no longer carries a model list (models-http
         // moved it off the mDNS TXT to the broker's `AvailableNode.models`); a
         // proxy-sourced node contributes engine presence only, never models.
@@ -776,6 +783,7 @@ function parseBrokerNode(params: JsonValue | undefined): ModularNode | null {
         // Broker discovery is authoritative for trust/cluster membership state.
         trusted: booleanValue(obj.trusted),
         clustered: booleanValue(obj.clustered),
+        sandboxReady: booleanValue(obj.sandboxReady),
         nodeInfoPort: port,
         nodeInfoUp: Boolean(ipAddress) && port > 0,
         brokerAddresses,
@@ -842,6 +850,7 @@ function sameNode(left: ModularNode, right: ModularNode): boolean {
         left.host === right.host &&
         left.trusted === right.trusted &&
         left.clustered === right.clustered &&
+        left.sandboxReady === right.sandboxReady &&
         left.reachableAddress === right.reachableAddress &&
         left.nodeInfoPort === right.nodeInfoPort &&
         left.nodeInfoUp === right.nodeInfoUp &&
@@ -890,7 +899,8 @@ class ModularBridgeState {
     private proxyPorts: Record<ProxyEngine, number> = {
         ollama: 0,
         'lm-studio': 0,
-        'llama-cpp': 0
+        'llama-cpp': 0,
+        colibri: 0
     }
     private selfId: string | null = null
     /**
@@ -1143,7 +1153,8 @@ class ModularBridgeState {
                 // Invite eligibility: a node already in a cluster cannot be invited
                 // into another; `trusted` marks an already-pinned peer.
                 trusted: node.trusted,
-                clustered: node.clustered
+                clustered: node.clustered,
+                ...(node.sandboxReady ? { sandboxReady: true } : {})
             }
         })
     }
@@ -2568,6 +2579,7 @@ class ModularBridgeState {
             name: existing.name || next.name,
             trusted: existing.trusted,
             clustered: existing.clustered,
+            sandboxReady: existing.sandboxReady,
             // Symmetrically: this event is the proxy feed's whole list (carried by
             // the spread), and the broker's ranking is none of its business.
             brokerAddresses: existing.brokerAddresses,

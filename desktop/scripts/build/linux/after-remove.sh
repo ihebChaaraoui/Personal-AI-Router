@@ -81,10 +81,28 @@ case "${1:-}" in
       # Every delete is best-effort so a locked or missing path never aborts removal.
       rm -rf "$user_home/.config/Nvidia Corporation/Personal AI Router" 2>/dev/null || true
       rm -rf "$user_home/.config/NVIDIA Corporation/PAIR" 2>/dev/null || true
+      # The Node.js the sandbox setup installed for NemoClaw (nvpair-sandbox's
+      # pairDataDir; a custom XDG_DATA_HOME is not resolved here).
+      rm -rf "$user_home/.local/share/nvidia-pair" 2>/dev/null || true
       # Remove the current and previous parents only when empty so other NVIDIA
       # applications survive.
       rmdir "$user_home/.config/Nvidia Corporation" 2>/dev/null || true
       rmdir "$user_home/.config/NVIDIA Corporation" 2>/dev/null || true
+    fi
+
+    # The boot unit the sandbox setup installed (with the operator's
+    # authorization) to keep NemoClaw's gateway address on lo. Disabled and
+    # removed on purge only, like the rest of PAIR's data: a plain remove keeps
+    # a NemoClaw sandbox the operator may still use working across reboots.
+    LOOPBACK_UNIT=/etc/systemd/system/nvpair-sandbox-loopback.service
+    if [ -f "$LOOPBACK_UNIT" ]; then
+      if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable nvpair-sandbox-loopback.service >/dev/null 2>&1 || true
+      fi
+      rm -f "$LOOPBACK_UNIT"
+      if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+      fi
     fi
     ;;
 esac

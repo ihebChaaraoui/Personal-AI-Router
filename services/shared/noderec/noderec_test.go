@@ -105,6 +105,20 @@ func TestTXT_EmitsFieldsInDeterministicOrder(t *testing.T) {
 	assert.Equal(t, []string{"v=1", "uuid=h", "ni=14318", "ol=11434", "cl=14321"}, r.TXT(), "TXT order")
 }
 
+// The sandbox-ready marker is a known key: it is emitted in its place after sb,
+// not in the sorted tail kept for keys from newer nodes, and survives a parse.
+func TestTXT_CarriesTheSandboxReadyMarker(t *testing.T) {
+	r := NodeRecord{
+		HostUUID: "h",
+		Services: map[ServiceKey]int{ServiceSandboxReady: 14324, ServiceSandbox: 14324, ServiceNodeInfo: 14318},
+	}
+	want := []string{"v=1", "uuid=h", "ni=14318", "sb=14324", "sr=14324"}
+	assert.Equal(t, want, r.TXT())
+	port, ok := ParseTXT(want).Port(ServiceSandboxReady)
+	require.True(t, ok, "sr present after a parse")
+	assert.Equal(t, 14324, port)
+}
+
 func TestTXT_UsesDefaultSchemaWhenUnspecified(t *testing.T) {
 	r := NodeRecord{HostUUID: "h", Services: map[ServiceKey]int{}}
 	assert.Equal(t, "v="+SchemaVersion, r.TXT()[0], "missing schema not defaulted")
@@ -122,10 +136,14 @@ func TestServiceTransport_RequiresMutualTLSForClusteredPeerServices(t *testing.T
 	test("Ollama", ServiceOllama, TransportPlain, false, false)
 	test("LM Studio", ServiceLMStudio, TransportPlain, false, false)
 	test("llama.cpp", ServiceLlamaCPP, TransportPlain, false, false)
+	test("Colibri", ServiceColibri, TransportPlain, false, false)
 	test("engine manager", ServiceEngineManager, TransportPlain, false, false)
 	test("errors", ServiceErrors, TransportMTLSWhenClustered, true, false)
 	test("workloads", ServiceWorkload, TransportMTLSWhenClustered, true, false)
 	test("cluster", ServiceCluster, TransportSplit, true, false)
+	test("engine control", ServiceEngineControl, TransportMTLSWhenClustered, true, false)
+	test("sandbox", ServiceSandbox, TransportMTLSWhenClustered, true, false)
+	test("sandbox ready", ServiceSandboxReady, TransportMTLSWhenClustered, true, false)
 }
 
 func TestNodeInfoTransport_UsesPlainHTTPRegardlessOfMembership(t *testing.T) {

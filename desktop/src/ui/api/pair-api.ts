@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { type IEngineApi, createEngineApi } from '@/ui/api/engine-api'
+import { type IRoutingApi, createRoutingApi } from '@/ui/api/routing-api'
+import { type ISandboxApi, createSandboxApi } from '@/ui/api/sandbox-api'
 import type { PreloadServiceTransport as ServiceTransport } from '@/shared/types/service-bridge'
 import type {
     AvailableNode,
@@ -122,6 +124,8 @@ export interface IPairApi {
     workloads: IWorkloadsApi
     errors: IErrorsApi
     metrics: IMetricsApi
+    sandbox: ISandboxApi
+    routing: IRoutingApi
 }
 
 // ---------------------------------------------------------------------------
@@ -183,6 +187,8 @@ export function createPairApi(transport: ServiceTransport): IPairApi {
         },
         metrics: {
             onUpdate: cb => transport.subscribePush('metrics:update', cb)
-        }
+        },
+        sandbox: createSandboxApi(transport),
+        routing: createRoutingApi(transport)
     }
 }

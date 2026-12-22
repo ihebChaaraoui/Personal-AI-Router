@@ -88,6 +88,7 @@ const (
 	ServiceOllama   ServiceKey = "ol"
 	ServiceLMStudio ServiceKey = "lm"
 	ServiceLlamaCPP ServiceKey = "lc"
+	ServiceColibri  ServiceKey = "co"
 	ServiceErrors   ServiceKey = "er"
 	ServiceWorkload ServiceKey = "wl"
 	ServiceCluster  ServiceKey = "cl"
@@ -101,13 +102,24 @@ const (
 	// is pin-based mTLS (cluster peers only) because it performs privileged
 	// operations, and it binds only when the node is clustered.
 	ServiceEngineControl ServiceKey = "ec"
+	// ServiceSandbox is nvpair-sandbox's cluster-scoped policy surface
+	// (GET /v1/policy). Like ec it is pin-based mTLS — a node's execution policy
+	// is disclosed to cluster peers only — and the listener follows membership
+	// live: bound for the life of the process, refusing handshakes while
+	// unclustered.
+	ServiceSandbox ServiceKey = "sb"
+	// ServiceSandboxReady marks a node whose sandbox is enabled and whose runtime
+	// is Ready. It carries the sandbox policy port and is registered only while
+	// both hold; consumers read its presence (a routing preference ranks such
+	// nodes first) and never dial it.
+	ServiceSandboxReady ServiceKey = "sr"
 )
 
 // serviceKeyOrder is the deterministic emit order for service ports in TXT.
 var serviceKeyOrder = []ServiceKey{
-	ServiceNodeInfo, ServiceOllama, ServiceLMStudio, ServiceLlamaCPP,
+	ServiceNodeInfo, ServiceOllama, ServiceLMStudio, ServiceLlamaCPP, ServiceColibri,
 	ServiceErrors, ServiceWorkload, ServiceCluster, ServiceEngineManager,
-	ServiceEngineControl,
+	ServiceEngineControl, ServiceSandbox, ServiceSandboxReady,
 }
 
 // Transport is the connection policy for a service, derived (not advertised).
@@ -129,7 +141,7 @@ const (
 // Transport returns the static transport policy for the service.
 func (s ServiceKey) Transport() Transport {
 	switch s {
-	case ServiceErrors, ServiceWorkload, ServiceEngineControl:
+	case ServiceErrors, ServiceWorkload, ServiceEngineControl, ServiceSandbox, ServiceSandboxReady:
 		return TransportMTLSWhenClustered
 	case ServiceCluster:
 		return TransportSplit

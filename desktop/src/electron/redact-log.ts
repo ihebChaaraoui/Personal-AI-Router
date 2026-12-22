@@ -10,10 +10,12 @@
  * `cluster:invite-received` / `cluster:invite-expired`. Engine settings carry
  * the user's launch command and environment on `launchText`, `launch_args`,
  * and `launch_env` — a hand-written command line that can name private paths
- * or credentials. Those frames travel the broker's stdout, which the
- * supervisor mirrors into the in-memory service log, the on-disk
- * `nvpair.jsonl`, and the user-shareable debug-log export. None of them may
- * survive into any of those.
+ * or credentials. A sandbox agent turn carries the operator's `prompt` and
+ * the model's answer and job output on `stdout` / `stderr`: message content
+ * the logging rule keeps out of every sink. Those frames travel the broker's
+ * stdout, which the supervisor mirrors into the in-memory service log, the
+ * on-disk `nvpair.jsonl`, and the user-shareable debug-log export. None of
+ * them may survive into any of those.
  *
  * The key names are deliberately specific. A worker-spawn diagnostic logs its
  * own `bin` and `args`, which are PAIR's binaries and flags and are exactly
@@ -23,7 +25,15 @@
 const REDACTED = '[redacted]'
 
 /** JSON keys whose values never belong in a log sink. */
-const SENSITIVE_KEYS = new Set(['pin', 'launchText', 'launch_args', 'launch_env'])
+const SENSITIVE_KEYS = new Set([
+    'pin',
+    'launchText',
+    'launch_args',
+    'launch_env',
+    'prompt',
+    'stdout',
+    'stderr'
+])
 
 /** Quoted key forms, so a line with none of them is returned untouched. */
 const SENSITIVE_KEY_HINTS = [...SENSITIVE_KEYS].map(key => `"${key}"`)

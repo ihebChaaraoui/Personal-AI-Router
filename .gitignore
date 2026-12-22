@@ -25,3 +25,6 @@ __pycache__/
 
 # Per-machine bookkeeping written by the Cursor agent hooks, not configuration.
 /.cursor/hooks/state/
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/

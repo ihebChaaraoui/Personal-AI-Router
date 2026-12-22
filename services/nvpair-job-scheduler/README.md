@@ -39,7 +39,7 @@ The broker forwards these notifications:
 
 | Notification | Effect |
 | --- | --- |
-| `discovery:nodes-changed` | Replaces the eligible node set |
+| `discovery:nodes-changed` | Replaces the eligible node set and which of its nodes have `sandboxReady: true` |
 | `workloads:upsert` | Adds or updates a workload in the catalog |
 | `workloads:remove` | Drops a workload from the catalog |
 | `scheduler:telemetry` | Updates one node's maximum GPU utilization and sample age |
@@ -60,9 +60,26 @@ Nodes are sorted by `pending + gpuPressure`, then lower GPU pressure, then
 stable node ID. Pending counts include **all** engines together, so work through
 one facade affects every other facade's ordering.
 
-Rankings are recomputed when the node set, catalog, or effective pressure
-changes, and reconciled on the interval timer. A ranking is only emitted when
-the order, pending counts, or pressure actually changed.
+### Prefer nodes with a ready sandbox
+
+Off by default; the broker turns it on with `scheduler:set-prefer-sandbox`. While
+it is on, a node the broker marks `sandboxReady` (sandbox enabled and runtime
+Ready) has its load counted 3 lower — one fully loaded GPU's worth. Nodes then
+sort by `pending + gpuPressure - 3` for sandbox-ready nodes, then sandbox-ready
+first, then lower GPU pressure, then stable node ID. An idle sandbox node
+outranks an idle node without one; it yields once it is more than 3 load units
+busier. Each discounted rank carries `sandboxReady: true`; `pending` and
+`gpuPressure` stay the true counts, and each proxy applies the same discount
+(`schedulerwire.SandboxPreferenceBonus`) when it picks among those ranks, so the
+two agree on which node wins.
+
+While the setting is off no rank carries `sandboxReady`, so the order and the
+emitted ranks are exactly the plain load order above.
+
+Rankings are recomputed when the node set, sandbox readiness, catalog,
+effective pressure, or the sandbox setting changes, and reconciled on the
+interval timer. A ranking is only emitted when the order, pending counts,
+pressure, or `sandboxReady` flags actually changed.
 
 ## Output
 
@@ -99,6 +116,7 @@ pile onto the node that was least-loaded at ranking time.
 | `scheduler:get-status` | `{ interval_ms, engines: { <engine>: { engine, emitted, lastEmittedAt } } }` |
 | `scheduler:get-interval` | `{ interval_ms }` |
 | `scheduler:set-interval` | `{ interval_ms }` — values below the `200ms` floor are clamped |
+| `scheduler:set-prefer-sandbox` | `{ enabled }` — params `{ "enabled": <bool> }`; anything else is `-32602`. A change re-ranks at once, and that snapshot is written before the result |
 | `scheduler:tick` | `{ ticked: true }` — forces an immediate recompute |
 | `shutdown` | `null`, then exits |
 
@@ -106,7 +124,10 @@ pile onto the node that was least-loaded at ranking time.
 runtime without a restart.
 
 The desktop application does not call these methods; it consumes the routing
-behavior they produce. They exist for the broker and for diagnostics.
+behavior they produce. They exist for the broker and for diagnostics. The
+scheduler keeps no settings of its own: it starts with the sandbox preference
+off, and the broker sends `scheduler:set-prefer-sandbox` at each spawn and on
+every change of the stored setting.
 
 ## Notifications emitted
 

@@ -16,6 +16,7 @@ import {
 } from '@/shared/constants/engines'
 import { BackendRow } from '@/ui/components/BackendRow/BackendRow'
 import { InlineErrorBanner } from '@/ui/components/InlineErrorBanner'
+import { NodeSandboxSection } from '@/ui/components/NodeList/NodeSandboxSection'
 
 /**
  * Inline engine editor for a single node, rendered inside the overview node
@@ -71,6 +72,9 @@ export default function NodeEngineSettings({ nodeId }: { nodeId: string }) {
     const isDisconnected = useMemo(() => {
         return isRemote && node?.status === 'offline'
     }, [node, isRemote])
+    // The sandbox runtime (NemoClaw + OpenShell + rootless Podman) only runs on
+    // Linux, so other nodes get no Sandbox panel at all.
+    const sandboxSupported = (node?.os ?? window.windowApi.platform) === 'Linux'
 
     void engineFingerprint
     void modelsFingerprint
@@ -121,6 +125,7 @@ export default function NodeEngineSettings({ nodeId }: { nodeId: string }) {
                     statusKnown={statusKnown}
                 />
             ))}
+            {sandboxSupported && <NodeSandboxSection nodeId={nodeId} />}
         </Stack>
     )
 }

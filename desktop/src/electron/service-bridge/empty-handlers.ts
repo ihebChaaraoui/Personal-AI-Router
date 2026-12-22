@@ -20,6 +20,21 @@ import {
     parseEngineSettingsReceipt
 } from './engine-settings'
 import {
+    parseSandboxClusterPolicies,
+    parseSandboxDefaultPolicy,
+    parseSandboxEnv,
+    parseSandboxEnvReceipt,
+    parseSandboxJob,
+    parseSandboxPolicy,
+    parseSandboxPolicyReceipt,
+    parseSandboxRuntimeStatus,
+    parseSandboxSettings,
+    parseSandboxSettingsReceipt,
+    parseSandboxSetupReceipt,
+    parseSandboxSetupStatus
+} from './sandbox'
+import { parsePreferSandboxNodes, parsePreferSandboxNodesReceipt } from './routing'
+import {
     getModularBridgeState,
     isUpstreamUnreachableError,
     parseServiceErrors,
@@ -39,6 +54,22 @@ type BridgeHandlerMap = {
 
 // The broker allows pairing exchanges up to 30 seconds; keep the UI bridge outside that deadline.
 const CLUSTER_PAIRING_CALL_TIMEOUT_MS = 35_000
+
+// The administrator prompt waits for the operator, and an authorized apt-get
+// install can be slow, so this call must outlive the default 10s bridge limit.
+const SANDBOX_ELEVATE_CALL_TIMEOUT_MS = 15 * 60_000
+
+// An agent turn runs until the node's job timeout (operator-configurable, 120s
+// by default), so the bridge waits as long as an elevation rather than abandon
+// an answer the sandbox is still producing.
+const SANDBOX_AGENT_CALL_TIMEOUT_MS = 15 * 60_000
+
+// A settings write answers after handing inference and internet access to
+// NemoClaw: two calls bounded at 30s each by the worker.
+const SANDBOX_SETTINGS_CALL_TIMEOUT_MS = 90_000
+
+// Runtime detection probes Podman, OpenShell and NemoClaw under a 40s budget.
+const SANDBOX_RUNTIME_CALL_TIMEOUT_MS = 60_000
 
 function wait(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms))
@@ -674,6 +705,12 @@ const EMPTY_SERVICE_BRIDGE_HANDLERS: BridgeHandlerMap = {
     'cluster:abandon-if-solo': () => handleClusterAbandonIfSolo(),
 
     'engines:get-initial': () => getModularBridgeState().getEngineInitialState(),
+    // Ask the local engine for its model list now instead of waiting for a
+    // lifecycle event. The list is published as an `engines:state-changed` push.
+    'engines:refresh-models': async payload => {
+        if (payload) await getModularSupervisor().refreshLocalEngineModels(payload.engineType)
+        return null
+    },
     'engines:get-settings': async payload =>
         parseEngineSettings(
             await getModularSupervisor().callProcess(
@@ -706,7 +743,141 @@ const EMPTY_SERVICE_BRIDGE_HANDLERS: BridgeHandlerMap = {
     'errors:get-initial': () => handleErrorsGetInitial(),
     'errors:clear': payload => (payload ? handleErrorsClear(payload) : null),
 
-    'workloads:get-initial': () => handleWorkloadsGetInitial()
+    'workloads:get-initial': () => handleWorkloadsGetInitial(),
+
+    // The broker relays `sandbox:*` verbatim to the local nvpair-sandbox worker.
+    'sandbox:get-policy': async payload =>
+        parseSandboxPolicy(
+            await getModularSupervisor().callProcess(
+                'broker',
+                'sandbox:policy-get',
+                payload?.engine ? { engine: payload.engine } : undefined
+            )
+        ),
+    'sandbox:set-policy': async payload =>
+        parseSandboxPolicyReceipt(
+            await getModularSupervisor().callProcess(
+                'broker',
+                'sandbox:policy-set',
+                payload
+                    ? {
+                          policy: payload.policy,
+                          ...(payload.engine ? { engine: payload.engine } : {})
+                      }
+                    : undefined
+            )
+        ),
+    'sandbox:get-env': async () =>
+        parseSandboxEnv(await getModularSupervisor().callProcess('broker', 'sandbox:env-get')),
+    'sandbox:set-env': async payload =>
+        parseSandboxEnvReceipt(
+            await getModularSupervisor().callProcess(
+                'broker',
+                'sandbox:env-set',
+                payload ? { env: { ...payload.env } } : undefined
+            )
+        ),
+    'sandbox:get-cluster-policies': async payload =>
+        parseSandboxClusterPolicies(
+            await getModularSupervisor().callProcess(
+                'broker',
+                'sandbox:policies',
+                payload
+                    ? {
+                          peers: payload.peers.map(peer => ({
+                              nodeId: peer.nodeId,
+                              url: peer.url
+                          }))
+                      }
+                    : undefined
+            )
+        ),
+    'sandbox:get-default-policy': async () =>
+        parseSandboxDefaultPolicy(
+            await getModularSupervisor().callProcess('broker', 'sandbox:policy-default')
+        ),
+    'sandbox:get-settings': async () =>
+        parseSandboxSettings(
+            await getModularSupervisor().callProcess('broker', 'sandbox:settings-get')
+        ),
+    // nvpair-node-settings owns the routing preference; the broker relays
+    // settings/* to it verbatim and hands each change to its scheduler.
+    'routing:get-prefer-sandbox-nodes': async () =>
+        parsePreferSandboxNodes(
+            await getModularSupervisor().callProcess('broker', 'settings/get-prefer-sandbox-nodes')
+        ),
+    'routing:set-prefer-sandbox-nodes': async payload =>
+        parsePreferSandboxNodesReceipt(
+            await getModularSupervisor().callProcess(
+                'broker',
+                'settings/set-prefer-sandbox-nodes',
+                payload ? { value: payload.value } : undefined
+            ),
+            payload?.value === true
+        ),
+    'sandbox:get-runtime': async () =>
+        parseSandboxRuntimeStatus(
+            await getModularSupervisor().callProcess(
+                'broker',
+                'sandbox:runtime-get',
+                undefined,
+                SANDBOX_RUNTIME_CALL_TIMEOUT_MS
+            )
+        ),
+    'sandbox:setup-runtime': async () =>
+        parseSandboxSetupReceipt(
+            await getModularSupervisor().callProcess('broker', 'sandbox:setup-run')
+        ),
+    'sandbox:elevate-runtime': async () =>
+        parseSandboxSetupReceipt(
+            await getModularSupervisor().callProcess(
+                'broker',
+                'sandbox:setup-elevate',
+                undefined,
+                SANDBOX_ELEVATE_CALL_TIMEOUT_MS
+            )
+        ),
+    'sandbox:get-setup-status': async () =>
+        parseSandboxSetupStatus(
+            await getModularSupervisor().callProcess('broker', 'sandbox:setup-status')
+        ),
+    'sandbox:run-agent': async payload =>
+        parseSandboxJob(
+            await getModularSupervisor().callProcess(
+                'broker',
+                'sandbox:agent-run',
+                payload
+                    ? {
+                          prompt: payload.prompt,
+                          ...(payload.timeoutSeconds !== undefined
+                              ? { timeoutSeconds: payload.timeoutSeconds }
+                              : {}),
+                          ...(payload.engine ? { engine: payload.engine } : {})
+                      }
+                    : undefined,
+                SANDBOX_AGENT_CALL_TIMEOUT_MS
+            )
+        ),
+    'sandbox:set-settings': async payload =>
+        parseSandboxSettingsReceipt(
+            await getModularSupervisor().callProcess(
+                'broker',
+                'sandbox:settings-set',
+                payload
+                    ? {
+                          enabled: payload.enabled,
+                          internetAccess: payload.internetAccess,
+                          inference: {
+                              provider: payload.inference.provider,
+                              model: payload.inference.model,
+                              sandbox: payload.inference.sandbox
+                          },
+                          engines: payload.engines
+                      }
+                    : undefined,
+                SANDBOX_SETTINGS_CALL_TIMEOUT_MS
+            )
+        )
 }
 
 export function handleServiceBridgeInvoke<C extends WsInvokeChannel>(

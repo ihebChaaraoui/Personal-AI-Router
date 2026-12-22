@@ -55,7 +55,7 @@ capacity, model locality, latency, and affinity can grow later behind the same
 - **Simultaneous local burst**: before each auto-routed inference forward, the
   proxy atomically increments a local reservation for its chosen node. Concurrent
   requests therefore see one another even before workload feedback completes.
-- **Cross-engine contention**: Ollama, LM Studio, and llama.cpp workloads all
+- **Cross-engine contention**: Ollama, LM Studio, llama.cpp, and Colibri workloads all
   consume the destination node's execution resources, so any one of them changes
   every engine output.
 - **Periodic reconciliation**: the runtime-adjustable timer recomputes the same
@@ -97,13 +97,22 @@ capacity, model locality, latency, and affinity can grow later behind the same
   `pending + gpuPressure`, then lower pressure, then `hostUuid`. A fixed final key
   makes equal-load nodes deterministic; nodes with no telemetry all receive the
   same neutral pressure and collapse to UUID order.
+- **Sandbox preference (decided — load discount, default off).** While the
+  broker-relayed `scheduler:set-prefer-sandbox` setting is on, a node discovery
+  marks `sandboxReady` has its load counted `sandboxPreferenceBonus = 3` lower —
+  one fully loaded GPU's worth — and wins equal-load ties ahead of the pressure
+  and UUID keys. It is a preference, not a filter: a sandbox node more than 3
+  load units busier yields. Off, no rank carries the flag and the order is
+  exactly the plain load order. The scheduler persists nothing; the Broker
+  resends the stored value at each spawn.
 - **Manual pin precedence (decided — manual pin wins).** A user `node/select` pin
   overrides the list; the list governs only auto routing (§7.3).
 - **`node/set-priority` proxy semantics (decided — GPU-aware reservations).**
   Every engine facade stores the ordered nodes and optional ranks. For auto-routed
   model-bearing inference they atomically minimize
   `rank.pending + rank.gpuPressure + localReservations` within the best
-  model-eligibility tier,
+  model-eligibility tier, less `schedulerwire.SandboxPreferenceBonus` for a rank
+  flagged `sandboxReady` (the same discount the scheduler sorted with),
   using scheduler order as the tie-break. They retain known unlisted nodes as
   fallbacks and treat an empty list as default auto order. A nodes-only payload
   remains valid and supplies a zero baseline for backward compatibility.
@@ -140,16 +149,16 @@ capacity, model locality, latency, and affinity can grow later behind the same
 
 **Functional**
 - Accept `scheduler:get-status`, `scheduler:get-interval`, `scheduler:set-interval`,
-  `scheduler:tick`, `log/set-level`, and `shutdown` over `stdin`/`--ipc` and return
-  JSON-RPC results (§7.0).
+  `scheduler:set-prefer-sandbox`, `scheduler:tick`, `log/set-level`, and `shutdown`
+  over `stdin`/`--ipc` and return JSON-RPC results (§7.0).
 - Keep three live in-memory views from Broker streams: the workload catalog
   (`workloads:*`), GPU telemetry (`scheduler:telemetry`), and the node universe
   (`discovery:nodes-changed`).
 - After each meaningful input change, and on a fixed reconciliation interval
   (default 1 s, runtime-adjustable), compute one node-wide GPU-aware order (§7.2)
   and publish it through every engine output. **Emit `schedule:priority` only when
-  its order, pending counts, or pressure changed** (a forced `scheduler:tick`
-  re-emits regardless).
+  its order, pending counts, pressure, or `sandboxReady` flags changed** (a forced
+  `scheduler:tick` re-emits regardless).
 - Emit `errors:report` / `errors:clear` for the Broker to forward to `nvpair-errors`
   on an internal fault worth surfacing (§13).
 
@@ -170,7 +179,7 @@ universe), self-accumulated into in-memory views.
 
 It reads only `id`, `engine`, `runId`, `state`, `originatedFrom`, `scheduledOn`
 from the `Workload` object ([WM spec §6](../nvpair-workload-manager/spec.md)), and
-only `hostUuid` from each discovered node
+only `hostUuid` and `sandboxReady` (absent = false) from each discovered node
 ([broker `discovery:get-nodes`](../nvpair-ui-broker/README.md)). Telemetry carries
 `hostUuid`, maximum `gpuUtilizationPercent`, `telemetryValid`, and `msSince`.
 
@@ -181,6 +190,7 @@ only `hostUuid` from each discovered node
   pending: number     // queued+running workloads scheduledOn this node, all engines
   gpuPressure: number // coarse 0–3 pressure; unknown/stale is neutral 1
   rank: number        // 0-based position (0 = highest priority)
+  sandboxReady?: true // only while the sandbox preference is on: this rank was discounted (§7.2)
 }
 ```
 
@@ -208,6 +218,7 @@ Requests (Broker → scheduler):
 | `scheduler:get-status` | — | `{ interval_ms, engines: { ollama: EngineSchedule, lmstudio: EngineSchedule, llamacpp: EngineSchedule } }` |
 | `scheduler:get-interval` | — | `{ interval_ms }` |
 | `scheduler:set-interval` | `{ interval_ms }` | `{ interval_ms }` — live; clamped to the floor (§7.5); effective next tick |
+| `scheduler:set-prefer-sandbox` | `{ enabled: bool }` | `{ enabled }` — live; default off; a change re-ranks immediately and writes that snapshot before the result (§7.2) |
 | `scheduler:tick` | — | `{ ticked: true }` — force an immediate recompute + re-emit (tests/debug) |
 | `log/set-level` | `{ level }` | `{ level }` |
 | `shutdown` | — | `null` |
@@ -245,7 +256,8 @@ proxy-side, §4). The scheduler never calls it — it only emits `schedule:prior
   after — the undercount this field exists to prevent.
 - **Semantics** (proxy): for each auto-routed model-bearing inference request,
   atomically choose the minimum authoritative pending count plus GPU pressure
-  plus local reservations, then reserve that node before forwarding.
+  plus local reservations, minus `schedulerwire.SandboxPreferenceBonus` for a
+  rank flagged `sandboxReady`, then reserve that node before forwarding.
   Consider only scheduler-listed nodes in the best available model tier; use
   scheduler order as the tie-break. **Unknown ids are ignored.** A **known node
   not in the list** remains a lowest-priority fallback, and an **empty list**
@@ -279,13 +291,19 @@ Let `D` = current discovered-node `hostUuid`s:
    85%, else 3. A band drops only below 35%/65%/80%. Invalid, missing, or stale
    telemetry yields pressure 1; the first fresh sample after a gap resets the
    EWMA. The input is the maximum across GPUs, deliberately conservative.
-3. **Sort** `D` ascending by `pending[id] + gpuPressure[id]`, then
-   `gpuPressure[id]`, then `id`.
-4. **Publish** the shared snapshot through
+3. **Sandbox** (only while `scheduler:set-prefer-sandbox` is on): let `S` = the
+   ids in `D` whose discovered node carries `sandboxReady: true`. Each `id ∈ S`
+   gets `bonus[id] = 3` and `sandboxReady: true` on its rank; every other id gets
+   `bonus[id] = 0` and no flag. Off, `bonus` is 0 everywhere and no rank is
+   flagged.
+4. **Sort** `D` ascending by `pending[id] + gpuPressure[id] - bonus[id]`, then
+   `id ∈ S` first, then `gpuPressure[id]`, then `id`. With the preference off this
+   is exactly `pending + gpuPressure`, then `gpuPressure`, then `id`.
+5. **Publish** the shared snapshot through
    `schedule:priority {engine, nodes, ranks}` for each supported engine. Emit only
-   when its order, pending counts, or pressure differ from the last emission (a
-   forced tick re-emits). Delivery, liveness, and restart-resync are the Broker's
-   (§7.4).
+   when its order, pending counts, pressure, or `sandboxReady` flags differ from
+   the last emission (a forced tick re-emits). Delivery, liveness, and
+   restart-resync are the Broker's (§7.4).
 
 `scheduledOn` (not `originatedFrom`) is the key: we care where work runs, not where
 it came from. Engine remains part of workload identity and selects the downstream
@@ -333,7 +351,7 @@ use `error`:
 | Code | Raised when |
 |------|-------------|
 | `-32700` / `-32600` / `-32601` | unparseable / non-JSON-RPC / unknown method |
-| `-32602` | non-positive/non-numeric `interval_ms`, or unknown `log/set-level` level. Below the 200 ms floor is clamped and returned, not an error. |
+| `-32602` | non-positive/non-numeric `interval_ms`, a missing or non-boolean `enabled` on `scheduler:set-prefer-sandbox`, or unknown `log/set-level` level. Below the 200 ms floor is clamped and returned, not an error. |
 | `-32603` | unexpected internal failure |
 
 The scheduler issues no requests upward, so there are no relay-error paths on its
@@ -405,7 +423,8 @@ side.
 
 ## 13. Observability
 - **Logging**: per-recompute outcome (trigger, node count, top ids + counts, emitted
-  vs. unchanged); view sizes; interval changes; startup/clean shutdown. Order
+  vs. unchanged); view sizes; interval and sandbox-preference changes;
+  startup/clean shutdown. Order
   *changes* log at `info`.
 - **Status** (via `scheduler:get-status`): current interval and each engine's last
   emitted ranks and emission time.
@@ -450,7 +469,10 @@ No flag carries node/cluster identity — the scheduler holds none.
 - a `--scheduler-path` flag (default `./nvpair-job-scheduler[.exe]`, optional/non-fatal),
   spawned + supervised (auto-restart with crash surfacing);
 - replay active workloads and cached telemetry on scheduler spawn, send the
-  discovery baseline, then fan all three live streams to the child;
+  discovery baseline (each node with its `sandboxReady` mark), then fan all three
+  live streams to the child;
+- send `scheduler:set-prefer-sandbox` with the stored setting at each scheduler
+  spawn and on every change of it;
 - consume its `schedule:priority` and fan out via `node/set-priority` to each
   distinct live proxy handle, caching the last snapshot process-wide and
   re-pushing on proxy (re)spawn (§7.4) — reuses the proxy `workload:*` →

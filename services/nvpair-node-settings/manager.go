@@ -64,6 +64,14 @@ type Settings struct {
 	// label is purely UI sugar and a getter call on first paint is
 	// enough.
 	ClusterFriendlyName string `json:"cluster_friendly_name"`
+
+	// PreferSandboxNodes: if true, requests entering through this
+	// node are routed first to cluster nodes whose sandbox is enabled
+	// and Ready. Defaults to false, so a file written before this
+	// field existed keeps today's routing. The routing decision itself
+	// belongs to the scheduler; this datastore only stores the switch
+	// and pushes routing/prefer-sandbox-nodes on change.
+	PreferSandboxNodes bool `json:"prefer_sandbox_nodes"`
 }
 
 func defaultSettings() Settings {
@@ -105,6 +113,15 @@ type ClusterIdentityParams struct {
 // every change. Any extra fields the eventual design requires can be
 // added without breaking existing consumers.
 type ClusterAutoSyncParams struct {
+	Value bool `json:"value"`
+}
+
+// PreferSandboxNodesParams is the payload of the
+// routing/prefer-sandbox-nodes notification. Same change-only
+// lifecycle as ClusterAutoSyncParams: Run() does not emit this on
+// startup; the manager pushes one frame after every successful
+// settings/set-prefer-sandbox-nodes, carrying the post-set value.
+type PreferSandboxNodesParams struct {
 	Value bool `json:"value"`
 }
 
@@ -161,6 +178,16 @@ func (m *Manager) emitClusterAutoSync() error {
 	return m.codec.Notify("connection/cluster-auto-sync", ClusterAutoSyncParams{Value: v})
 }
 
+// emitPreferSandboxNodes sends routing/prefer-sandbox-nodes with the
+// current boolean value. Same lifecycle conventions as
+// emitClusterIdentity.
+func (m *Manager) emitPreferSandboxNodes() error {
+	m.mu.RLock()
+	v := m.settings.PreferSandboxNodes
+	m.mu.RUnlock()
+	return m.codec.Notify("routing/prefer-sandbox-nodes", PreferSandboxNodesParams{Value: v})
+}
+
 // load reads the settings file from disk and merges it into
 // m.settings. Three outcomes:
 //
@@ -213,6 +240,7 @@ func (m *Manager) load() error {
 		"path", m.path,
 		"force_ports", s.ForcePorts,
 		"cluster_auto_sync", s.ClusterAutoSync,
+		"prefer_sandbox_nodes", s.PreferSandboxNodes,
 		"has_cluster_id", s.ClusterID != "",
 		"has_cluster_friendly_name", s.ClusterFriendlyName != "")
 	return nil
@@ -454,6 +482,35 @@ func (m *Manager) handleMessage(msg *Message) {
 		m.codec.Respond(msg.ID, map[string]bool{"ok": true})
 		if err := m.emitClusterAutoSync(); err != nil {
 			slog.Warn("failed to emit cluster-auto-sync notification after set", "err", err)
+		}
+
+	case "settings/get-prefer-sandbox-nodes":
+		m.mu.RLock()
+		v := m.settings.PreferSandboxNodes
+		m.mu.RUnlock()
+		m.codec.Respond(msg.ID, map[string]bool{"value": v})
+
+	case "settings/set-prefer-sandbox-nodes":
+		var p boolValueParams
+		if err := json.Unmarshal(msg.Params, &p); err != nil || p.Value == nil {
+			m.codec.RespondError(msg.ID, -32602, `invalid params: expected {"value": <bool>}`)
+			return
+		}
+		m.mu.RLock()
+		newSettings := m.settings
+		m.mu.RUnlock()
+		newSettings.PreferSandboxNodes = *p.Value
+		if err := m.saveSettings(newSettings); err != nil {
+			slog.Error("failed to persist prefer-sandbox-nodes", "err", err)
+			m.codec.RespondError(msg.ID, -32603, "failed to persist setting: "+err.Error())
+			return
+		}
+		m.mu.Lock()
+		m.settings = newSettings
+		m.mu.Unlock()
+		m.codec.Respond(msg.ID, map[string]bool{"ok": true})
+		if err := m.emitPreferSandboxNodes(); err != nil {
+			slog.Warn("failed to emit prefer-sandbox-nodes notification after set", "err", err)
 		}
 
 	case "shutdown":

@@ -114,6 +114,10 @@ type AvailableNode struct {
 	// consumer show which of a remote node's models are loaded. Omitted
 	// when no engine reports loaded state.
 	LoadedByEngine map[string][]string `json:"loadedByEngine,omitempty"`
+	// SandboxReady reports that the node advertises the sr marker: its sandbox
+	// is on and its runtime Ready. The scheduler's "prefer nodes with a ready
+	// sandbox" ranking reads it. Omitted when false.
+	SandboxReady bool `json:"sandboxReady,omitempty"`
 }
 
 // GetNodesResult is the response to "discovery:get-nodes". Wrapped in an
@@ -175,6 +179,7 @@ type Broker struct {
 	manualNodesPath       string
 	manualNodesConfigPath string
 	settingsPath          string
+	sandboxPath           string
 	clusterMgrPath        string
 	schedulerPath         string
 	clusterDir            string
@@ -236,6 +241,7 @@ type Broker struct {
 	engineMgr   *rpcWorker
 	manualNodes *rpcWorker
 	settings    *rpcWorker
+	sandbox     *rpcWorker
 	clusterMgr  *clusterManagerProcess
 	scheduler   *rpcWorker
 
@@ -253,6 +259,7 @@ type Broker struct {
 	engineMgrSup   *supervisor
 	manualNodesSup *supervisor
 	settingsSup    *supervisor
+	sandboxSup     *supervisor
 	clusterMgrSup  *supervisor
 	schedulerSup   *supervisor
 
@@ -267,6 +274,13 @@ type Broker struct {
 	// worker joins, for stopWorkers' slow-teardown report. Both run on Serve's
 	// goroutine, so it needs no lock.
 	teardownPhases []teardownStep
+
+	// preferSandbox is this node's "prefer nodes with a ready sandbox" routing
+	// setting, owned by nvpair-node-settings and handed to the scheduler (see
+	// routing.go). preferSandboxMu also serializes the hand-offs, so the
+	// scheduler always ends on the latest value.
+	preferSandboxMu sync.Mutex
+	preferSandbox   bool
 
 	// subMu guards subscribed. The discovery:nodes-changed stream is
 	// opt-in: emitNodesChanged (called on the scanner-event goroutine)
@@ -381,6 +395,7 @@ type workerPaths struct {
 	engineMgr    string
 	manualNodes  string
 	settings     string
+	sandbox      string
 	clusterMgr   string
 	scheduler    string
 	// clusterDir is the cluster-manager config dir (node.crt/node.key +
@@ -421,6 +436,7 @@ func NewBroker(codec *Codec, paths workerPaths) *Broker {
 		manualNodesPath:       paths.manualNodes,
 		manualNodesConfigPath: defaultManualNodesConfigPath(),
 		settingsPath:          paths.settings,
+		sandboxPath:           paths.sandbox,
 		clusterMgrPath:        paths.clusterMgr,
 		schedulerPath:         paths.scheduler,
 		clusterDir:            paths.clusterDir,
@@ -1201,6 +1217,7 @@ func (b *Broker) spawnSettings() (supervisedHandle, error) {
 		return nil, err
 	}
 	b.setSettings(w)
+	go b.loadPreferSandboxNodes(w)
 	slog.Info("settings started", "path", b.settingsPath, "pid", w.cmd.Process.Pid)
 	return w, nil
 }
@@ -1224,6 +1241,11 @@ func (b *Broker) spawnJobScheduler() (supervisedHandle, error) {
 	}
 	b.schedulerFeedMu.Unlock()
 	b.workloadEmitMu.Unlock()
+	// A new scheduler starts with the preference off; hand it back when it is on.
+	// A request, so it is sent outside the feed locks.
+	if b.preferSandboxNodes() {
+		go b.pushPreferSandboxToScheduler()
+	}
 
 	if replayed > 0 {
 		slog.Info("replayed active workloads to scheduler", "count", replayed)
@@ -1773,6 +1795,10 @@ func (b *Broker) forwardSettingsNotification(method string, params json.RawMessa
 		if err := b.codec.Notify(method, params); err != nil {
 			slog.Warn("forward settings notification failed", "method", method, "err", err)
 		}
+	case notifyPreferSandboxNodes:
+		// Consumed here: the scheduler ranks with it. Clients read it back
+		// through settings/get-prefer-sandbox-nodes.
+		b.applyPreferSandboxNotification(params)
 	default:
 		slog.Debug("ignoring settings notification", "method", method)
 	}
@@ -2300,6 +2326,10 @@ func (b *Broker) Serve(ctx context.Context) error {
 	// schedule:priority; the broker fans it out to the proxies. Non-fatal like
 	// the other auxiliaries — absent it, the proxies keep their default order.
 	b.schedulerSup = b.startOptionalWorker("scheduler", b.schedulerPath, b.spawnJobScheduler, func() { b.setScheduler(nil) })
+	// nvpair-sandbox owns the node's execution policy (OpenShell) and its
+	// cluster-scoped policy surface. Non-fatal: without it the broker just has
+	// no sandbox:* namespace.
+	b.sandboxSup = b.startOptionalWorker("sandbox", b.sandboxPath, b.spawnSandbox, b.sandboxExited)
 
 	if err := b.codec.Notify("app:ready", ReadyParams{Version: Version}); err != nil {
 		return fmt.Errorf("send app:ready: %w", err)
@@ -2758,6 +2788,11 @@ func (b *Broker) forwardLogLevel(level string) {
 	if sc := b.getScheduler(); sc != nil {
 		if err := sc.SetLogLevel(level); err != nil {
 			slog.Warn("failed to forward log/set-level to scheduler", "err", err)
+		}
+	}
+	if sb := b.getSandbox(); sb != nil {
+		if err := sb.SetLogLevel(level); err != nil {
+			slog.Warn("failed to forward log/set-level to sandbox", "err", err)
 		}
 	}
 }
@@ -3366,6 +3401,11 @@ func (b *Broker) handleMessage(msg *Message) {
 		}
 		if strings.HasPrefix(msg.Method, "settings/") {
 			b.relayToSettings(msg)
+			return
+		}
+		// sandbox:* is nvpair-sandbox's namespace; relay it verbatim.
+		if strings.HasPrefix(msg.Method, "sandbox:") {
+			b.relayToSandbox(msg)
 			return
 		}
 		// cluster:* and nodes:* are the cluster-manager's namespaces; relay

@@ -13,6 +13,13 @@ import (
 	"nvpair-shared/schedulerwire"
 )
 
+// sandboxPreferenceBonus is the load discount a sandbox-ready node gets while
+// the prefer-sandbox setting is on: one fully loaded GPU's worth
+// (schedulerwire.MaxGPUPressure). An idle sandbox node therefore outranks an
+// idle node without one, and yields once it is more than this many load units
+// busier.
+const sandboxPreferenceBonus = schedulerwire.SandboxPreferenceBonus
+
 // schedulerEngines is the set of engine-specific output contracts. Every engine
 // receives the same node-wide ranking because their work shares node resources.
 var schedulerEngines = engines.Names()
@@ -33,7 +40,8 @@ type EngineSchedule struct {
 }
 
 // engineState is the last rank snapshot emitted for an engine, kept so the
-// scheduler emits only when its order, pending counts, or GPU pressure changes.
+// scheduler emits only when its order, pending counts, GPU pressure, or sandbox
+// flags change.
 type engineState struct {
 	ranks         []NodeRank
 	lastEmittedAt int64
@@ -79,7 +87,10 @@ func (m *Manager) rank() ([]string, []NodeRank) {
 
 // rankAt exists so freshness behavior can be tested without wall-clock sleeps.
 // Pending includes queued+running workloads from every engine scheduledOn a
-// discovered node. Nodes sort by pending+pressure, then pressure, then stable id.
+// discovered node. Nodes sort by load (pending+pressure, discounted for a
+// preferred sandbox node), then sandbox-preferred first, then pressure, then
+// stable id. With the preference off no rank is flagged, so the order is the
+// plain load order.
 func (m *Manager) rankAt(now time.Time) ([]string, []NodeRank) {
 	m.mu.Lock()
 	pending := make(map[string]int, len(m.nodes))
@@ -101,18 +112,22 @@ func (m *Manager) rankAt(now time.Time) ([]string, []NodeRank) {
 	for id := range m.nodes {
 		state, ok := m.telemetry[id]
 		ranks = append(ranks, NodeRank{
-			ID:          id,
-			Pending:     pending[id],
-			GPUPressure: effectiveGPUPressure(state, ok, now),
+			ID:           id,
+			Pending:      pending[id],
+			GPUPressure:  effectiveGPUPressure(state, ok, now),
+			SandboxReady: m.preferSandbox && m.sandboxReady[id],
 		})
 	}
 	m.mu.Unlock()
 
 	sort.Slice(ranks, func(i, j int) bool {
-		leftLoad := ranks[i].Pending + ranks[i].GPUPressure
-		rightLoad := ranks[j].Pending + ranks[j].GPUPressure
+		leftLoad := rankLoad(ranks[i])
+		rightLoad := rankLoad(ranks[j])
 		if leftLoad != rightLoad {
 			return leftLoad < rightLoad
+		}
+		if ranks[i].SandboxReady != ranks[j].SandboxReady {
+			return ranks[i].SandboxReady
 		}
 		if ranks[i].GPUPressure != ranks[j].GPUPressure {
 			return ranks[i].GPUPressure < ranks[j].GPUPressure
@@ -127,9 +142,19 @@ func (m *Manager) rankAt(now time.Time) ([]string, []NodeRank) {
 	return order, ranks
 }
 
+// rankLoad is a node's primary sort key: pending work plus GPU pressure, less
+// sandboxPreferenceBonus when the rank is flagged for the sandbox preference.
+func rankLoad(r NodeRank) int {
+	load := r.Pending + r.GPUPressure
+	if r.SandboxReady {
+		load -= sandboxPreferenceBonus
+	}
+	return load
+}
+
 // emitIfChanged publishes a shared ranking through one engine output only when
-// its order, pending counts, or pressure differ from the last emission (or when
-// forced).
+// its order, pending counts, pressure, or sandbox flags differ from the last
+// emission (or when forced).
 // The notify happens outside the state lock so a slow write never stalls
 // ingestion.
 func (m *Manager) emitIfChanged(engine string, order []string, ranks []NodeRank, force bool) {

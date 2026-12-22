@@ -42,7 +42,8 @@ enum Firewall {
         "nvpair-workload-manager",
         "nvpair-errors",
         "nvpair-cluster-manager",
-        "nvpair-engine-manager"
+        "nvpair-engine-manager",
+        "nvpair-sandbox"
     ]
 
     /// Names an earlier version granted access to and this one no longer

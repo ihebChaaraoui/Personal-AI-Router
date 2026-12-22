@@ -10,6 +10,7 @@ import (
 	"log"
 	"log/slog"
 	"net"
+	"sync"
 
 	"nvpair-shared/engines"
 	"nvpair-shared/errors"
@@ -79,16 +80,48 @@ func nextAvailablePortExcluding(start int, excludedPorts []int, available func(i
 	})
 }
 
-// tcpPortAvailable uses the exact wildcard bind shape ollama-proxy uses. The
-// listener is only a preflight; the proxy's bind remains authoritative and a
-// process winning the race is handled as a normal, non-destructive failure.
+// tcpPortAvailable reports a port free for a facade: free on the wildcard
+// address the proxy binds, and on the loopback addresses local clients
+// actually dial. The listener is only a preflight; the proxy's bind remains
+// authoritative and a process winning the race is handled as a normal,
+// non-destructive failure.
+//
+// The wildcard bind alone is not enough. Windows lets 0.0.0.0:11434 bind while
+// another program holds 127.0.0.1:11434, and a client dialing 127.0.0.1 then
+// reaches that program, never the facade: a standalone Ollama or Colibri on
+// loopback silently took all local traffic while PAIR reported its facade up.
+// Probing each loopback address turns that into an occupied port, which the
+// port plan reports instead of shadowing.
 func tcpPortAvailable(port int) bool {
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
-	if err != nil {
-		return false
+	addrs := []string{fmt.Sprintf(":%d", port), fmt.Sprintf("127.0.0.1:%d", port)}
+	if ipv6LoopbackUsable() {
+		addrs = append(addrs, fmt.Sprintf("[::1]:%d", port))
 	}
-	_ = ln.Close()
+	for _, addr := range addrs {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return false
+		}
+		_ = ln.Close()
+	}
 	return true
+}
+
+var (
+	ipv6LoopbackOnce sync.Once
+	ipv6LoopbackOK   bool
+)
+
+// ipv6LoopbackUsable reports a host that can bind ::1 at all, so a host
+// without IPv6 is not mistaken for one whose IPv6 loopback port is taken.
+func ipv6LoopbackUsable() bool {
+	ipv6LoopbackOnce.Do(func() {
+		if ln, err := net.Listen("tcp", "[::1]:0"); err == nil {
+			_ = ln.Close()
+			ipv6LoopbackOK = true
+		}
+	})
+	return ipv6LoopbackOK
 }
 
 func (b *Broker) reportPortOwnershipBlocked(reason string) {

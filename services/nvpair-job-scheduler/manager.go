@@ -38,15 +38,18 @@ type Manager struct {
 	codec  *Codec
 	cancel context.CancelFunc
 
-	// mu guards all in-memory state below: the recompute cadence, the node
-	// universe (set of discovered ids), the workload catalog, GPU telemetry,
-	// and the last-emitted order per engine.
-	mu        sync.Mutex
-	interval  time.Duration
-	nodes     map[string]bool
-	catalog   map[wlKey]workload
-	telemetry map[string]gpuTelemetryState
-	emitted   map[string]engineState
+	// mu guards all in-memory state below: the recompute cadence, the
+	// prefer-sandbox setting, the node universe (set of discovered ids) and its
+	// sandbox-ready subset, the workload catalog, GPU telemetry, and the
+	// last-emitted order per engine.
+	mu            sync.Mutex
+	interval      time.Duration
+	preferSandbox bool
+	nodes         map[string]bool
+	sandboxReady  map[string]bool
+	catalog       map[wlKey]workload
+	telemetry     map[string]gpuTelemetryState
+	emitted       map[string]engineState
 
 	// recomputeMu serializes event, timer, and forced recomputes through their
 	// notifications. An older timer result therefore cannot be emitted after a
@@ -65,13 +68,14 @@ func NewManager(codec *Codec, interval time.Duration) *Manager {
 		interval = intervalFloor
 	}
 	return &Manager{
-		codec:     codec,
-		interval:  interval,
-		nodes:     make(map[string]bool),
-		catalog:   make(map[wlKey]workload),
-		telemetry: make(map[string]gpuTelemetryState),
-		emitted:   make(map[string]engineState),
-		tickCh:    make(chan struct{}, 1),
+		codec:        codec,
+		interval:     interval,
+		nodes:        make(map[string]bool),
+		sandboxReady: make(map[string]bool),
+		catalog:      make(map[wlKey]workload),
+		telemetry:    make(map[string]gpuTelemetryState),
+		emitted:      make(map[string]engineState),
+		tickCh:       make(chan struct{}, 1),
 	}
 }
 
@@ -180,6 +184,28 @@ func (m *Manager) handleMessage(msg *Message) {
 		slog.Info("interval changed", "interval_ms", d.Milliseconds())
 		if err := m.codec.Respond(msg.ID, map[string]int64{"interval_ms": d.Milliseconds()}); err != nil {
 			log.Printf("failed to respond to scheduler:set-interval: %v", err)
+		}
+
+	case "scheduler:set-prefer-sandbox":
+		var p struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := json.Unmarshal(msg.Params, &p); err != nil || p.Enabled == nil {
+			m.codec.RespondError(msg.ID, -32602, "invalid params: expected {\"enabled\": <bool>}")
+			return
+		}
+		m.mu.Lock()
+		changed := m.preferSandbox != *p.Enabled
+		m.preferSandbox = *p.Enabled
+		m.mu.Unlock()
+		// Re-rank before replying, so the snapshot that reflects the new
+		// setting is already written when the broker reads the result.
+		if changed {
+			slog.Info("sandbox preference changed", "enabled", *p.Enabled)
+			m.recomputeAll(false)
+		}
+		if err := m.codec.Respond(msg.ID, map[string]bool{"enabled": *p.Enabled}); err != nil {
+			log.Printf("failed to respond to scheduler:set-prefer-sandbox: %v", err)
 		}
 
 	case "scheduler:tick":

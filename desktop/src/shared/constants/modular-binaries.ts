@@ -15,6 +15,7 @@ export type ModularProcessName =
     | 'cluster-manager'
     | 'errors'
     | 'job-scheduler'
+    | 'sandbox'
 
 export type ModularPackageArch = 'x64' | 'arm64'
 
@@ -150,6 +151,18 @@ export const MODULAR_RUNTIME_BINARIES: ModularRuntimeBinary[] = [
         args: [],
         launchOwner: 'broker',
         needsFirewallAccess: false,
+        optional: true
+    },
+    {
+        // The broker spawns nvpair-sandbox with `--node-id`, plus `--cluster-dir`
+        // and `--serve :14324` when a cluster dir is configured, and advertises
+        // the pin-gated mTLS policy surface on this node's discovery record
+        // (`sb`). Peer policy reads cross the LAN, so it needs firewall access.
+        processName: 'sandbox',
+        baseName: 'nvpair-sandbox',
+        args: [],
+        launchOwner: 'broker',
+        needsFirewallAccess: true,
         optional: true
     },
     // Electron-direct: only the broker. Electron's ModularSupervisor spawns it

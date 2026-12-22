@@ -31,6 +31,7 @@
   nsExec::ExecToLog 'taskkill /F /T /IM "nvpair-cluster-manager.exe"'
   nsExec::ExecToLog 'taskkill /F /T /IM "nvpair-job-scheduler.exe"'
   nsExec::ExecToLog 'taskkill /F /T /IM "nvpair-errors.exe"'
+  nsExec::ExecToLog 'taskkill /F /T /IM "nvpair-sandbox.exe"'
   nsExec::ExecToLog 'taskkill /F /T /IM "nvpair-ui-broker.exe"'
   Sleep 500
 !macroend
@@ -175,6 +176,8 @@
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Personal AI Router Workload Manager (TCP 14320)" dir=in action=allow protocol=TCP localport=14320 program="$INSTDIR\resources\cli-bin\nvpair-workload-manager.exe" enable=yes profile=any remoteip=localsubnet'
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Personal AI Router Cluster Manager (TCP 14321)" dir=in action=allow protocol=TCP localport=14321 program="$INSTDIR\resources\cli-bin\nvpair-cluster-manager.exe" enable=yes profile=any remoteip=localsubnet'
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Personal AI Router Engine Manager (TCP 14322)" dir=in action=allow protocol=TCP localport=14322 program="$INSTDIR\resources\cli-bin\nvpair-engine-manager.exe" enable=yes profile=any remoteip=localsubnet'
+  ; nvpair-sandbox serves its node policy to pinned cluster peers (mTLS) on 14324.
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Personal AI Router Sandbox Policy (TCP 14324)" dir=in action=allow protocol=TCP localport=14324 program="$INSTDIR\resources\cli-bin\nvpair-sandbox.exe" enable=yes profile=any remoteip=localsubnet'
 !macroend
 
 !macro pairRemoveFirewallRules
@@ -201,6 +204,7 @@
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Personal AI Router Workload Manager (TCP 14320)"'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Personal AI Router Cluster Manager (TCP 14321)"'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Personal AI Router Engine Manager (TCP 14322)"'
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Personal AI Router Sandbox Policy (TCP 14324)"'
   ; Remove pre-rebrand rules left by older installations.
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="PAIR Ollama Proxy"'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="PAIR LM Studio Proxy"'

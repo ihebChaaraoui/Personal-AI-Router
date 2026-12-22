@@ -5,10 +5,11 @@ SPDX-License-Identifier: Apache-2.0
 
 # nvpair-node-settings
 
-> **Status: scaffolding.** This subprocess persists four per-node
+> **Status: scaffolding.** This subprocess persists five per-node
 > settings (`force_ports`, `cluster_auto_sync`, `cluster_id`,
-> `cluster_friendly_name`) and pushes cluster identity / auto-sync
-> change notifications to its peer. The **names** of the settings
+> `cluster_friendly_name`, `prefer_sandbox_nodes`) and pushes cluster
+> identity / auto-sync / sandbox-routing change notifications to its
+> peer. The **names** of the settings
 > reflect a later reshape of the design (auto-join-invites and the
 > opaque cluster-secret were dropped; a stable cluster identifier and
 > a display label took their place). How — and whether — each
@@ -70,16 +71,18 @@ Bidirectional newline-delimited JSON-RPC 2.0. Stdio by default; `--ipc <path>` s
   "force_ports":            true,
   "cluster_auto_sync":      false,
   "cluster_id":             "",
-  "cluster_friendly_name":  ""
+  "cluster_friendly_name":  "",
+  "prefer_sandbox_nodes":   false
 }
 ```
 
-The four stored fields:
+The five stored fields:
 
 - `force_ports` (bool) — when true, NVPAIR attempts to reserve the Ollama compatibility port for its proxy. Running or unidentified owners are left untouched and reported as blocked; this setting does not authorize a generic process kill. An explicitly saved `false` is preserved as an opt-out.
 - `cluster_auto_sync` (bool) — when true, this node accepts automatic syncs of cluster-managed state from peers.
 - `cluster_id` (string) — opaque, stable identifier for the cluster this node belongs to. Empty means "not in a cluster". The wire format is byte-for-byte (no normalization, no trimming) so a future migration of the id format doesn't have to coordinate with the datastore.
 - `cluster_friendly_name` (string) — human-presentable label for the cluster (e.g. "Lab 3 desks"). Display only — anything operational keys off `cluster_id`.
+- `prefer_sandbox_nodes` (bool) — when true, requests entering through this node go first to cluster nodes whose sandbox is enabled and Ready. Defaults to `false`; a settings file written before this field existed loads it as `false`. The routing decision belongs to the scheduler — this service only stores the switch and pushes `routing/prefer-sandbox-nodes` on change.
 
 ## JSON-RPC Notifications (manager → caller)
 
@@ -117,12 +120,20 @@ Same lifecycle as `connection/cluster-identity` — fires on change only, after 
 {"jsonrpc":"2.0","method":"connection/cluster-auto-sync","params":{"value": <bool>}}
 ```
 
+### `routing/prefer-sandbox-nodes`
+
+Same lifecycle as `connection/cluster-auto-sync` — fires on change only, after every successful `settings/set-prefer-sandbox-nodes`, carrying the post-set value. Not emitted on startup; a consumer that needs the value before the first change calls `settings/get-prefer-sandbox-nodes`. Payload:
+
+```json
+{"jsonrpc":"2.0","method":"routing/prefer-sandbox-nodes","params":{"value": <bool>}}
+```
+
 ## JSON-RPC Methods (caller → manager)
 
-Every stored setting has a symmetric get/set pair. The cluster-id
-and cluster-auto-sync setters also trigger the matching
-`connection/*` notification above; the request/response side stays
-as a simple ack so React-init code can rely on a single round-trip.
+Every stored setting has a symmetric get/set pair. The cluster-id,
+cluster-auto-sync, and prefer-sandbox-nodes setters also trigger the
+matching notification above; the request/response side stays as a
+simple ack so React-init code can rely on a single round-trip.
 `set-force-ports` and `set-cluster-friendly-name` are pure get/set
 — they have no live-connection consumers and don't emit a push.
 
@@ -145,6 +156,11 @@ as a simple ack so React-init code can rely on a single round-trip.
 // cluster-friendly-name (string)
 {"jsonrpc":"2.0","id":8,"method":"settings/get-cluster-friendly-name"}                                  // -> {"value": ""}
 {"jsonrpc":"2.0","id":9,"method":"settings/set-cluster-friendly-name","params":{"value":"Lab 3 desks"}} // -> {"ok": true}
+
+// prefer-sandbox-nodes (bool)
+{"jsonrpc":"2.0","id":10,"method":"settings/get-prefer-sandbox-nodes"}                                  // -> {"value": false}
+{"jsonrpc":"2.0","id":11,"method":"settings/set-prefer-sandbox-nodes","params":{"value": true}}         // -> {"ok": true}
+                                                                                                        //    plus a routing/prefer-sandbox-nodes notification
 ```
 
 `settings/get-cluster-id` returns the raw stored `cluster_id`

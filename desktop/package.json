@@ -89,6 +89,7 @@
         "lucide-react": "^1.16.0",
         "overlayscrollbars": "^2.13.0",
         "overlayscrollbars-react": "^0.5.6",
+        "pngjs": "^6.0.0",
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
         "react-flip-toolkit": "^7.2.4",
@@ -105,9 +106,9 @@
         "@types/react": "^19.0.0",
         "@types/react-dom": "^19.0.0",
         "@vitejs/plugin-react": "^4.3.4",
-        "@vitest/coverage-v8": "^3.2.4",
+        "@vitest/coverage-v8": "^5.0.5",
         "electron": "^42.9.3",
-        "electron-builder": "^26.15.3",
+        "electron-builder": "^26.5.0",
         "electron-vite": "^5.0.0",
         "eslint": "^9.23.0",
         "eslint-plugin-react": "^7.37.4",
@@ -121,7 +122,7 @@
         "tsx": "^4.21.0",
         "typescript": "^5.8.2",
         "vite": "^6.2.3",
-        "vitest": "^3.2.4"
+        "vitest": "^5.0.5"
     },
     "overrides": {
         "dompurify": "^3.4.13"

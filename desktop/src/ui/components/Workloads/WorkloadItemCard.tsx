@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useMemo, memo, type CSSProperties } from 'react'
-import { Card, Flex, Stack, Text } from '@nvidia/foundations-react-core'
+import { Badge, Card, Flex, Stack, Text } from '@nvidia/foundations-react-core'
 import type { Workload } from '@/shared/types/workloads'
 import { workloadExecutionNodeId } from '@/shared/utils/workloads'
 import { useNodesStore } from '@/ui/stores/nodes.store'
@@ -141,6 +141,13 @@ function WorkloadItemCard({ workload }: { workload: Workload }) {
                     <Text kind="body/bold/sm" className="min-w-0 truncate">
                         {formatModelDisplayName(workload.model, workload.engine)}
                     </Text>
+                    {/* An agent turn run in the node's sandbox, not a single
+                        inference request. */}
+                    {workload.kind === 'agent' && (
+                        <Badge color="gray" kind="solid" className="shrink-0">
+                            Agent
+                        </Badge>
+                    )}
                 </Flex>
 
                 {(requestedFromNodeText || executionNodeText) && (

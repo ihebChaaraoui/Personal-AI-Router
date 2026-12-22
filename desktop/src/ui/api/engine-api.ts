@@ -64,6 +64,12 @@ export interface IEngineApi {
     setModelExpiry(engineType: EngineType, nodeId: string, model: string, expiry: string): void
     /** Load an engine catalog or explicitly search its upstream registry. */
     searchHub(engineType: EngineType, query?: string): Promise<EngineHubSearchResponse>
+    /**
+     * Re-pull the local engine's model inventory from the engine itself. The
+     * list arrives on {@link onStateChanged}; this is for panels that need a
+     * fresh list without waiting for the next lifecycle event.
+     */
+    refreshModels(engineType: EngineType): Promise<void>
 
     /** Durable engine state changed. Prefer this for new renderer state. */
     onStateChanged(callback: (patch: EngineStatePatch) => void): () => void
@@ -119,6 +125,8 @@ export function createEngineApi(transport: ServiceTransport): IEngineApi {
                 'engine:search-hub',
                 query === undefined ? { engineType } : { engineType, query }
             ),
+        refreshModels: engineType =>
+            transport.invoke('engines:refresh-models', { engineType }).then(() => undefined),
 
         onStateChanged: cb => transport.subscribePush('engines:state-changed', cb),
         onProgress: cb => transport.subscribePush('engines:progress-changed', cb),

@@ -15,7 +15,9 @@ import {
     TextInput
 } from '@nvidia/foundations-react-core'
 import { DialogHeader } from './DialogHeader'
+import { InlineErrorBanner } from './InlineErrorBanner'
 import { InvitePairingPanel } from './InvitePairingPanel'
+import { ALREADY_CLUSTERED_MESSAGE } from '@/ui/utils/cluster-invite-error'
 import { useBlurOnOpen } from '@/ui/hooks/useBlurOnOpen'
 import { useInvitePairing } from '@/ui/hooks/useInvitePairing'
 import { useInvitablePeers } from '@/ui/hooks/useInvitablePeers'
@@ -40,11 +42,22 @@ export function AddNodeModal({ open, onOpenChange }: AddNodeModalProps) {
         [onOpenChange, pairing]
     )
 
+    // A typed address that belongs to a discovered node already in a cluster
+    // would only be refused, so say so before sending — the same rule as the
+    // disabled Invite button on that node's row below.
+    const typedIp = manualIp.trim()
+    const clusteredTarget = typedIp
+        ? nodesThatCanBeAdded.find(
+              node =>
+                  node.clustered &&
+                  (node.ipAddress === typedIp || (node.ipAddresses?.includes(typedIp) ?? false))
+          )
+        : undefined
+
     const handleManualInvite = useCallback(() => {
-        const ip = manualIp.trim()
-        if (!ip) return
-        void pairing.start(ip)
-    }, [manualIp, pairing])
+        if (!typedIp || clusteredTarget) return
+        void pairing.start(typedIp)
+    }, [typedIp, clusteredTarget, pairing])
 
     const showPairing = pairing.invite !== null || pairing.error !== null
     const inviteInFlight = pairing.submitting || pairing.invite?.state === 'pending'
@@ -88,11 +101,21 @@ export function AddNodeModal({ open, onOpenChange }: AddNodeModalProps) {
                                         kind="primary"
                                         color="brand"
                                         onClick={handleManualInvite}
-                                        disabled={!manualIp.trim() || inviteInFlight}
+                                        disabled={
+                                            !typedIp ||
+                                            inviteInFlight ||
+                                            clusteredTarget !== undefined
+                                        }
                                     >
                                         Invite
                                     </Button>
                                 </Flex>
+                                {clusteredTarget && (
+                                    <InlineErrorBanner
+                                        severity="warning"
+                                        message={ALREADY_CLUSTERED_MESSAGE}
+                                    />
+                                )}
 
                                 {nodesThatCanBeAdded.length > 0 && (
                                     <Stack gap="4" className="mt-1">

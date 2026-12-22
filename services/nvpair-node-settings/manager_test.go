@@ -256,9 +256,9 @@ func TestClusterFriendlyName_RoundTripsThroughSettings(t *testing.T) {
 }
 
 // TestConnectionEndpointsAreNotRequestMethods locks down the
-// contract that connection/cluster-identity and
-// connection/cluster-auto-sync are PUSH NOTIFICATIONS, not request
-// handlers. A peer that mistakenly tries to call them as requests
+// contract that connection/cluster-identity,
+// connection/cluster-auto-sync, and routing/prefer-sandbox-nodes are
+// PUSH NOTIFICATIONS, not request handlers. A peer that mistakenly tries to call them as requests
 // must see a clean -32601 method-not-found, not a stale alias
 // response, so any drift between this manager and an older client
 // surfaces loudly.
@@ -272,6 +272,7 @@ func TestConnectionEndpoints_AreNotRequestMethods(t *testing.T) {
 	// accidental aliasing.
 	callExpectError(t, m, rw, 3, "connection/set-cluster-identity", map[string]string{"value": "x"}, -32601)
 	callExpectError(t, m, rw, 4, "connection/set-cluster-auto-sync", map[string]bool{"value": true}, -32601)
+	callExpectError(t, m, rw, 5, "routing/prefer-sandbox-nodes", map[string]bool{"value": true}, -32601)
 }
 
 // TestRemovedLegacyMethodsReturnMethodNotFound is the regression
@@ -335,9 +336,180 @@ func TestSetClusterAutoSync_EmitsConnectionAutoSyncNotification(t *testing.T) {
 	assert.False(t, p.Value, "value")
 }
 
+// TestPreferSandboxNodesRoundTrip locks down the get/set contract for
+// the sandbox routing preference: false by default (and after a reset),
+// true after an explicit opt-in.
+func TestPreferSandboxNodesRoundTrip(t *testing.T) {
+	m, rw, _ := newTestManager(t)
+
+	got := callAndDecode[map[string]bool](t, m, rw, 1, "settings/get-prefer-sandbox-nodes", nil)
+	if v, ok := got["value"]; !ok || v != false {
+		t.Fatalf("default prefer-sandbox-nodes = %v (present=%v), want false", v, ok)
+	}
+
+	ok := callAndDecode[map[string]bool](t, m, rw, 2, "settings/set-prefer-sandbox-nodes", map[string]bool{"value": true})
+	if !ok["ok"] {
+		t.Fatalf("set result = %+v", ok)
+	}
+	got = callAndDecode[map[string]bool](t, m, rw, 3, "settings/get-prefer-sandbox-nodes", nil)
+	if got["value"] != true {
+		t.Fatalf("after set, value = %v, want true", got["value"])
+	}
+
+	_ = callAndDecode[map[string]bool](t, m, rw, 4, "settings/set-prefer-sandbox-nodes", map[string]bool{"value": false})
+	got = callAndDecode[map[string]bool](t, m, rw, 5, "settings/get-prefer-sandbox-nodes", nil)
+	if got["value"] != false {
+		t.Fatalf("after clear, value = %v, want false", got["value"])
+	}
+}
+
+// TestPreferSandboxNodesPersistsAcrossManagerInstances proves the value
+// lands on disk under the `prefer_sandbox_nodes` key and that a fresh
+// manager pointed at the same file reads it back.
+func TestPreferSandboxNodesPersistsAcrossManagerInstances(t *testing.T) {
+	m1, rw1, path := newTestManager(t)
+	_ = callAndDecode[map[string]bool](t, m1, rw1, 1, "settings/set-prefer-sandbox-nodes", map[string]bool{"value": true})
+
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read settings: %v", err)
+	}
+	var asMap map[string]any
+	if err := json.Unmarshal(saved, &asMap); err != nil {
+		t.Fatalf("decode settings: %v\nraw: %s", err, saved)
+	}
+	if asMap["prefer_sandbox_nodes"] != true {
+		t.Fatalf("prefer_sandbox_nodes not persisted as true: %s", saved)
+	}
+
+	rw2 := newCaptureRW()
+	m2, err := NewManager(NewCodec(rw2), path)
+	if err != nil {
+		t.Fatalf("reload manager: %v", err)
+	}
+	got := callAndDecode[map[string]bool](t, m2, rw2, 2, "settings/get-prefer-sandbox-nodes", nil)
+	if got["value"] != true {
+		t.Fatalf("reloaded prefer-sandbox-nodes = %v, want true", got["value"])
+	}
+}
+
+// TestPreferSandboxNodesMissingFromOlderFileLoadsFalse pins the
+// additive-schema contract for this field: a settings.json written
+// before prefer_sandbox_nodes existed loads cleanly, resolves the
+// absent key to false, and keeps every other stored value.
+func TestPreferSandboxNodesMissingFromOlderFileLoadsFalse(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	seed := `{"force_ports":false,"cluster_auto_sync":true,"cluster_id":"cluster-old","cluster_friendly_name":"Lab 3"}`
+	if err := os.WriteFile(path, []byte(seed), 0o644); err != nil {
+		t.Fatalf("seed write: %v", err)
+	}
+	rw := newCaptureRW()
+	m, err := NewManager(NewCodec(rw), path)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	got := callAndDecode[map[string]bool](t, m, rw, 1, "settings/get-prefer-sandbox-nodes", nil)
+	if v, ok := got["value"]; !ok || v != false {
+		t.Fatalf("prefer-sandbox-nodes from older file = %v (present=%v), want false", v, ok)
+	}
+	sync := callAndDecode[map[string]bool](t, m, rw, 2, "settings/get-cluster-auto-sync", nil)
+	if sync["value"] != true {
+		t.Fatalf("cluster-auto-sync lost loading older file: %v", sync["value"])
+	}
+	ports := callAndDecode[map[string]bool](t, m, rw, 3, "settings/get-force-ports", nil)
+	if ports["value"] != false {
+		t.Fatalf("force-ports opt-out lost loading older file: %v", ports["value"])
+	}
+}
+
+// TestSetPreferSandboxNodesEmitsRoutingNotification verifies the push
+// side: one routing/prefer-sandbox-nodes frame per successful set,
+// carrying the post-set value, emitted after the response.
+func TestSetPreferSandboxNodesEmitsRoutingNotification(t *testing.T) {
+	m, rw, _ := newTestManager(t)
+
+	for i, want := range []bool{true, false} {
+		_ = callAndDecode[map[string]bool](t, m, rw, i+1, "settings/set-prefer-sandbox-nodes", map[string]bool{"value": want})
+		n := expectNotification(t, rw, "routing/prefer-sandbox-nodes")
+		var p struct {
+			Value *bool `json:"value"`
+		}
+		if err := json.Unmarshal(n.Params, &p); err != nil {
+			t.Fatalf("decode params %s: %v", n.Params, err)
+		}
+		if p.Value == nil || *p.Value != want {
+			t.Errorf("set %v: notification params = %s, want {\"value\":%v}", want, n.Params, want)
+		}
+		assertNoNotification(t, rw)
+	}
+}
+
+// TestSetPreferSandboxNodesRejectsInvalidParams covers every malformed
+// params shape: each answers -32602 with the canonical bool message,
+// emits no push, and leaves the stored value at its default.
+func TestSetPreferSandboxNodesRejectsInvalidParams(t *testing.T) {
+	m, rw, path := newTestManager(t)
+
+	for i, params := range []string{`{"value":"true"}`, `{"value":1}`, `{"value":null}`, `{}`, `null`, `[true]`, `true`} {
+		id := i + 1
+		m.handleMessage(requestMessageRaw(t, id, "settings/set-prefer-sandbox-nodes", json.RawMessage(params)))
+		resp := readCaptureFrame(t, rw)
+		if !responseWithID(t, id)(resp) {
+			t.Fatalf("params %s: response id mismatch: %+v", params, resp)
+		}
+		if resp.Error == nil || resp.Error.Code != -32602 {
+			t.Fatalf("params %s: error = %+v, want -32602", params, resp.Error)
+		}
+		if want := `invalid params: expected {"value": <bool>}`; resp.Error.Message != want {
+			t.Fatalf("params %s: message = %q, want %q", params, resp.Error.Message, want)
+		}
+	}
+	assertNoNotification(t, rw)
+
+	got := callAndDecode[map[string]bool](t, m, rw, 100, "settings/get-prefer-sandbox-nodes", nil)
+	if got["value"] != false {
+		t.Fatalf("rejected set mutated state: value = %v", got["value"])
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("rejected set wrote the settings file (stat err = %v)", err)
+	}
+}
+
+// TestSetPreferSandboxNodesPersistFailureChangesNothing locks down the
+// copy-then-save-then-commit contract for this setter: a failed save
+// answers -32603, leaves the in-memory value alone, and emits no push.
+// The failure is forced the same way as in
+// TestSaveFailureRejectsValueAndDoesNotPersist, by occupying
+// `<path>.tmp` with a directory.
+func TestSetPreferSandboxNodesPersistFailureChangesNothing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	if err := os.MkdirAll(path+".tmp", 0o700); err != nil {
+		t.Fatalf("seed blocker dir: %v", err)
+	}
+	rw := newCaptureRW()
+	m, err := NewManager(NewCodec(rw), path)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	callExpectError(t, m, rw, 1, "settings/set-prefer-sandbox-nodes", map[string]bool{"value": true}, -32603)
+	assertNoNotification(t, rw)
+
+	got := callAndDecode[map[string]bool](t, m, rw, 2, "settings/get-prefer-sandbox-nodes", nil)
+	if got["value"] != false {
+		t.Fatalf("rejected prefer-sandbox-nodes leaked into in-memory state: %v", got["value"])
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("failed set left a settings file behind (stat err = %v)", err)
+	}
+}
+
 // TestNoPushSettersDoNotEmit pins down the scoping of the
-// notification side: only the cluster-id and cluster-auto-sync
-// setters fire pushes. Touching force-ports or cluster-friendly-name
+// notification side: only the cluster-id, cluster-auto-sync, and
+// prefer-sandbox-nodes setters fire pushes. Touching force-ports or cluster-friendly-name
 // must not produce a connection/* frame, because those settings have
 // no live-connection consumers.
 func TestSettingsSetters_EmitNothingForSettingsWithoutPushNotification(t *testing.T) {
@@ -359,7 +531,7 @@ func TestSettingsSetters_EmitNothingForSettingsWithoutPushNotification(t *testin
 func TestRun_EmitsOnlyReadyOnStartup(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "settings.json")
-	seed := `{"cluster_id":"cluster-xyz","cluster_friendly_name":"Lab 3","cluster_auto_sync":true}`
+	seed := `{"cluster_id":"cluster-xyz","cluster_friendly_name":"Lab 3","cluster_auto_sync":true,"prefer_sandbox_nodes":true}`
 	require.NoError(t, os.WriteFile(path, []byte(seed), 0o644), "seed write")
 	rw := newCaptureRW()
 	m, err := NewManager(NewCodec(rw), path)

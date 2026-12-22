@@ -66,7 +66,13 @@ If a fresh invitation also fails:
 
 - Confirm the invited system is not already in another cluster. A node can only
   belong to one, and it must leave its current cluster before you can pair it
-  again.
+  again. To add a new system to an existing cluster, send the invitation from
+  one of that cluster's members to the new system, not the other way round: an
+  invitation sent to a clustered node is refused with **That node is already in
+  a cluster**.
+- If the inviting system shows a PIN but no **Cluster invitation** prompt opens
+  on the invited system, open **Settings > Cluster** there, find the invitation
+  under **Pending invites**, and select **Enter PIN**.
 - Confirm both systems appear to each other. If they do not, treat it as a
   discovery problem first and work through the section above.
 - Allow PAIR through the firewall on both systems. Pairing uses TCP `14321`.

@@ -38,7 +38,7 @@ It exists so that discovery has exactly one implementation per host. One record 
 
 ## 3. Key Use Cases
 
-- **Advertise this node**: the broker relays a `discovery:register` per local service as it starts each worker — `ni` (node-info, `14318`), `wl` (workload-manager, `14320`), `er` (errors, `14319`), `em` (engine-manager, `14322`), `ec` (engine remote control, `14323`, only when a cluster dir is configured), `cl` (cluster-manager, `14321`) — plus `ol` / `lm` / `lc` from its engine pollers at the listen port of the matching `nvpair-proxy` facade, never the engine's own port. The registry merges each into `NodeRecord`, `Responder.UpdateTXT` re-announces, and `publishSelf` refreshes this node's own directory entry.
+- **Advertise this node**: the broker relays a `discovery:register` per local service as it starts each worker — `ni` (node-info, `14318`), `wl` (workload-manager, `14320`), `er` (errors, `14319`), `em` (engine-manager, `14322`), `ec` (engine remote control, `14323`, only when a cluster dir is configured), `cl` (cluster-manager, `14321`), `sb` (sandbox policy, `14324`, only when a cluster dir is configured), `sr` (sandbox ready, `14324`, registered while the sandbox is on with a Ready runtime and withdrawn otherwise; read by the scheduler's sandbox preference) — plus `ol` / `lm` / `lc` from its engine pollers at the listen port of the matching `nvpair-proxy` facade, never the engine's own port. The registry merges each into `NodeRecord`, `Responder.UpdateTXT` re-announces, and `publishSelf` refreshes this node's own directory entry.
 - **Discover a peer**: a scan returns a peer's `_nvpair-node` record; `toDirectoryNode` projects TXT into a `DirectoryNode` keyed by `uuid=`, enrichment fills in hardware and models, and `discovery:node-discovered` carries the whole entry to the broker.
 - **A peer changes**: a peer starts an engine (a new `ol=` key) or moves address (`ip=` / `ips=`); the order-insensitive record compare in `nvpair-shared/discovery` sees a real change, re-enrichment runs, and `discovery:node-updated` fires. A scan that returns the same addresses and TXT in a different order emits nothing.
 - **A peer leaves**: it stops answering. From its third consecutive missed scan (about 15 s) the daemon dials its `ni` port and then its `em` port at each published address on **every** scan, and any answer resets the miss counter. Only after twelve consecutive misses (a full minute) with every probe failing is the entry dropped, its enrichment caches forgotten, and `discovery:node-removed` emitted. A clean shutdown multicasts an RFC 6762 goodbye (TTL 0 PTR), which clears the record from mDNS caches so it is absent from the very next scan. The browser has no goodbye fast path, though: the node still takes the miss path, its probes are refused from about 15 s on, and it is evicted at the one-minute threshold.
@@ -208,7 +208,7 @@ The daemon emits five notifications and never sends a request to its parent. **`
 
 `registry` is this node's view of its own advertised services: a `ServiceKey → port` map plus the daemon-stamped identity. It is the only input to the advertised record.
 
-The canonical service keys are exactly nine, in the order they are emitted into TXT:
+The canonical service keys are exactly ten, in the order they are emitted into TXT:
 
 | Key | Service | Port in the product | Derived transport |
 |-----|---------|--------------------|-------------------|
@@ -216,15 +216,18 @@ The canonical service keys are exactly nine, in the order they are emitted into 
 | `ol` | `nvpair-proxy` Ollama facade ingress | the facade's listen port | plain |
 | `lm` | `nvpair-proxy` LM Studio facade ingress | the facade's listen port | plain |
 | `lc` | `nvpair-proxy` llama.cpp facade ingress | the facade's listen port | plain |
+| `co` | `nvpair-proxy` Colibri facade ingress | the facade's listen port | plain |
 | `er` | `nvpair-errors` cross-node ingest | `14319` | cluster mTLS when the target is clustered |
 | `wl` | `nvpair-workload-manager` event ingest | `14320` | cluster mTLS when the target is clustered |
 | `cl` | `nvpair-cluster-manager` pairing + trusted plane | `14321` | split channel — pairing plain, trusted endpoints mTLS |
 | `em` | `nvpair-engine-manager` HTTP surface (`/v1/models`) | `14322` | plain |
 | `ec` | `nvpair-engine-manager` remote control | `14323` | cluster mTLS when the target is clustered |
+| `sb` | `nvpair-sandbox` node policy (`GET /v1/policy`) | `14324` | cluster mTLS when the target is clustered |
+| `sr` | marker: this node's sandbox is on and its runtime Ready (the same surface as `sb`, never dialed) | `14324` | cluster mTLS when the target is clustered |
 
 Transport is **not** advertised. A consumer derives it from `ServiceKey.Transport()` plus whether the target node is clustered, because transport is global policy every same-version binary already knows rather than per-instance data. A key absent from TXT means the service is absent on that node. An unknown key parses as a service port and round-trips through the record, so a future service is carried, not dropped.
 
-In practice all registrations come from `nvpair-ui-broker`, which caches them (`relay.RegistrationCache`) and pushes each down as an id-bearing `discovery:register` when it starts the owning worker: `ni` when node-info spawns, `wl`, `er`, `em` likewise, `ec` only when a cluster dir is configured, `cl` when cluster-manager spawns, and `ol` / `lm` / `lc` from its engine reconcilers at the matching `nvpair-proxy` facade's listen port — never the engine's own port — with an `unregister` whenever the engine goes unhealthy or its facade is down. Because the broker owns the cache, it replays the whole set on every scanner spawn, so a scanner restart needs no reconnect logic anywhere else.
+In practice all registrations come from `nvpair-ui-broker`, which caches them (`relay.RegistrationCache`) and pushes each down as an id-bearing `discovery:register` when it starts the owning worker: `ni` when node-info spawns, `wl`, `er`, `em` likewise, `ec` and `sb` only when a cluster dir is configured, `sr` when `nvpair-sandbox` reports `sandbox:readiness {ready: true}` (and an `unregister` when it reports false or exits), `cl` when cluster-manager spawns, and `ol` / `lm` / `lc` from its engine reconcilers at the matching `nvpair-proxy` facade's listen port — never the engine's own port — with an `unregister` whenever the engine goes unhealthy or its facade is down. Because the broker owns the cache, it replays the whole set on every scanner spawn, so a scanner restart needs no reconnect logic anywhere else.
 
 `register` and `unregister` report whether the record actually changed. Only on a change does the daemon call `Responder.UpdateTXT` (which swaps the TXT and re-announces immediately) and refresh its own directory entry. The refresh runs on its own goroutine so a startup burst of registrations cannot serialize the read loop behind a loopback enrichment fetch.
 

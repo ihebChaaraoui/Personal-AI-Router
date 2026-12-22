@@ -71,6 +71,9 @@ type EnrichedNode struct {
 	// peer's engine-manager /v1/models loadedByEngine field. Carried through to
 	// AvailableNode so a remote node's cards can reflect loaded state.
 	LoadedByEngine map[string][]string `json:"loadedByEngine,omitempty"`
+	// SandboxReady reports the node's sr marker: its sandbox is on and its
+	// runtime Ready. Absent on manual nodes and on the legacy node/* feed.
+	SandboxReady bool `json:"sandboxReady,omitempty"`
 }
 
 // directoryToEnriched projects the promoted daemon's DirectoryNode onto the
@@ -109,6 +112,7 @@ func directoryToEnriched(n noderec.DirectoryNode) EnrichedNode {
 		Models:         n.Models,
 		ModelsByEngine: n.ModelsByEngine,
 		LoadedByEngine: n.LoadedByEngine,
+		SandboxReady:   n.HasService(noderec.ServiceSandboxReady),
 	}
 }
 
@@ -323,6 +327,7 @@ func (sn storedNode) toAvailable() AvailableNode {
 		Models:         n.Models,
 		ModelsByEngine: n.ModelsByEngine,
 		LoadedByEngine: n.LoadedByEngine,
+		SandboxReady:   n.SandboxReady,
 	}
 }
 

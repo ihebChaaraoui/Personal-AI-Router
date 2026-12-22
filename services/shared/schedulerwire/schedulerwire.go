@@ -10,15 +10,24 @@ import "slices"
 const (
 	MethodTelemetry = "scheduler:telemetry"
 	MaxGPUPressure  = 3
+	// SandboxPreferenceBonus is the load discount for a rank flagged
+	// SandboxReady: one fully loaded GPU's worth. The scheduler sorts with it
+	// and each proxy picks with it, so the two agree on which node wins.
+	SandboxPreferenceBonus = MaxGPUPressure
 )
 
 // NodeRank is one node's position in a node-wide workload and GPU-pressure
 // ranking.
+//
+// SandboxReady is set only while the scheduler's prefer-sandbox setting is on,
+// on nodes whose sandbox is enabled and Ready: it marks the ranks the scheduler
+// discounted for that preference. Pending and GPUPressure stay the true counts.
 type NodeRank struct {
-	ID          string `json:"id"`
-	Pending     int    `json:"pending"`
-	GPUPressure int    `json:"gpuPressure"`
-	Rank        int    `json:"rank"`
+	ID           string `json:"id"`
+	Pending      int    `json:"pending"`
+	GPUPressure  int    `json:"gpuPressure"`
+	Rank         int    `json:"rank"`
+	SandboxReady bool   `json:"sandboxReady,omitempty"`
 }
 
 // Priority is the payload accepted by a proxy's node/set-priority method.

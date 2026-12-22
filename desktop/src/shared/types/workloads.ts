@@ -8,6 +8,12 @@ export type WorkloadState = (typeof WorkloadStates)[number]
 
 export interface Workload {
     id: string
+    /**
+     * `agent` for a NemoClaw agent turn run in this node's sandbox (announced by
+     * nvpair-sandbox); absent for an inference request routed by an engine
+     * proxy. `model` and `engine` are then the agent's inference selection.
+     */
+    kind?: 'agent'
     model: string
     engine: EngineType
     state: WorkloadState

@@ -42,7 +42,7 @@ These terms have specific meanings in PAIR:
 - **Cluster** — the set of nodes you have paired together. A node belongs to at
   most one cluster, and it must leave before it can join another.
 - **Engine** — the local inference server that runs models: Ollama, LM Studio,
-  or llama.cpp. PAIR can install, start, stop, and uninstall these engines. It can
+  llama.cpp, or Colibri. PAIR can install, start, stop, and uninstall these engines. It can
   also adopt supported existing Ollama and LM Studio installations.
 - **Model** — what you prepare on each node. Nodes do not share models, so a
   node can serve a request only for a model it already holds. Preparing the same
@@ -183,7 +183,7 @@ It stages the generated binaries in `desktop/cli-bin/`.
 
 ### `services/`
 
-The Go tree contains 12 build outputs:
+The Go tree contains thirteen component modules:
 
 - `nvpair-ui-broker`: service entry point, worker supervisor, and JSON-RPC API
 - `nvpair-proxy`: the compatible inference proxy — one process hosting a facade
@@ -196,6 +196,8 @@ The Go tree contains 12 build outputs:
 - `nvpair-workload-manager`: workload event replication
 - `nvpair-errors`: service error registry and peer synchronization
 - `nvpair-job-scheduler`: node-wide pending-work priority snapshots
+- `nvpair-sandbox`: node-owned OpenShell execution policy, job environment, and
+  sandboxed job runs; each node publishes its policy digest to pinned peers
 - `nvpair-tui`: standalone terminal interface for headless systems
 
 The broker supervises the worker processes. `nvpair-tui` is different. It is a
@@ -206,6 +208,7 @@ client that starts its own broker, which then starts the workers.
 Continue with one of these guides:
 
 - [Install and set up PAIR](getting-started.mdx)
+- [Set a sandbox policy for agent jobs](sandbox-policy.mdx)
 - [Troubleshoot common setup issues](troubleshooting.mdx)
 - [Build and run PAIR](building.mdx)
 - [Understand the architecture and trust boundaries](architecture.mdx)

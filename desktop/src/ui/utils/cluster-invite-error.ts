@@ -20,6 +20,13 @@ export const INCORRECT_PIN_RECEIVER_MESSAGE = `Incorrect PIN. ${INVITE_SESSION_E
 export const INCORRECT_PIN_SENDER_MESSAGE =
     'Incorrect PIN entered on the other node. Send a new invite to try again.'
 
+/**
+ * A clustered node refuses every invite, so trying the other direction is the
+ * usual way out: one of its members invites this machine into that cluster.
+ */
+export const ALREADY_CLUSTERED_MESSAGE =
+    "That node is already in a cluster. Invite this machine from one of that cluster's members instead, or have that node leave its cluster first."
+
 export function formatClusterInviteError(message: string | null | undefined): string {
     const normalizedMessage = message ?? DEFAULT_INVITE_ERROR
     const normalized = normalizedMessage.toLowerCase()

@@ -30,6 +30,7 @@ namespace:
 | `nvpair-job-scheduler` | Ranks nodes by pending work and GPU pressure for the proxies | _internal_ |
 | `nvpair-errors` | Service-error datastore and cross-node sync | `errors:*` |
 | `nvpair-node-settings` | Typed per-node settings store | `settings/*` |
+| `nvpair-sandbox` | Node-owned OpenShell execution policy, job env vars, and sandboxed job runs; serves `GET /v1/policy` to pinned cluster peers (mTLS, advertised as `sb`) | `sandbox:*` |
 | `nvpair-manual-nodes` | User-added nodes, merged into the discovery snapshot | `node/*`, `nodes/list` |
 
 Only the scanner is required. Every other worker is optional: a missing binary
@@ -82,7 +83,8 @@ Bidirectional newline-delimited JSON-RPC 2.0 — same conventions as every other
 | `--settings-path <path>` | `./nvpair-node-settings[.exe]` in the CWD | Explicit path to the `nvpair-node-settings` binary the broker spawns for the typed settings store. Same optional semantics as `--node-info-path` |
 | `--cluster-manager-path <path>` | `./nvpair-cluster-manager[.exe]` in the CWD | Explicit path to the `nvpair-cluster-manager` binary the broker spawns for cluster pairing / membership. Same optional semantics as `--node-info-path` |
 | `--scheduler-path <path>` | `./nvpair-job-scheduler[.exe]` in the CWD | Explicit path to the `nvpair-job-scheduler` binary the broker spawns for responsive, node-wide workload and GPU-pressure ranking. Same optional semantics as `--node-info-path` |
-| `--cluster-dir <path>` | `cluster/` in the per-user data dir (`%LocalAppData%\Nvidia Corporation\Personal AI Router` on Windows, `~/.config/Nvidia Corporation/Personal AI Router` on Linux) | Cluster config dir (`node.crt`/`node.key` + `trusted/`, minted by `nvpair-cluster-manager`). Threaded to the cluster-scoped workers (`nvpair-errors`, `nvpair-workload-manager`, `nvpair-node-scanner`, `nvpair-manual-nodes`, and `nvpair-engine-manager`), each of which derives its membership from it continuously — so a create, join, or leave takes effect in place and the broker does **not** restart them. The broker also passes the parent of this path to `nvpair-cluster-manager` as `--config-dir`, so the only writer of the cluster dir and the workers reading it cannot resolve different directories. `nvpair-node-info` is excluded — it stays plain HTTP even when clustered (see the repository-root `SECURITY.md`). Defaults so cluster mTLS auto-activates with nothing to pass; with an empty or cert-less dir this node is not a member, so it serves and dials no inter-node cluster traffic at all |
+| `--sandbox-path <path>` | `./nvpair-sandbox[.exe]` in the CWD | Explicit path to the `nvpair-sandbox` binary the broker spawns for the node-owned sandbox policy, job environment, and sandboxed job runs. Spawned with `--node-id`, and with `--cluster-dir` plus `--serve :14324` when this node has a cluster dir; the broker then registers that port on the discovery record as `sb`. Same optional semantics as `--node-info-path`: an absent default sibling means no `sandbox:*` namespace (non-fatal, and the desktop Sandbox panels report the worker as unavailable); an invalid explicit path exits with an error |
+| `--cluster-dir <path>` | `cluster/` in the per-user data dir (`%LocalAppData%\Nvidia Corporation\Personal AI Router` on Windows, `~/.config/Nvidia Corporation/Personal AI Router` on Linux) | Cluster config dir (`node.crt`/`node.key` + `trusted/`, minted by `nvpair-cluster-manager`). Threaded to the cluster-scoped workers (`nvpair-errors`, `nvpair-workload-manager`, `nvpair-node-scanner`, `nvpair-manual-nodes`, `nvpair-engine-manager`, and `nvpair-sandbox`), each of which derives its membership from it continuously — so a create, join, or leave takes effect in place and the broker does **not** restart them. The broker also passes the parent of this path to `nvpair-cluster-manager` as `--config-dir`, so the only writer of the cluster dir and the workers reading it cannot resolve different directories. `nvpair-node-info` is excluded — it stays plain HTTP even when clustered (see the repository-root `SECURITY.md`). Defaults so cluster mTLS auto-activates with nothing to pass; with an empty or cert-less dir this node is not a member, so it serves and dials no inter-node cluster traffic at all |
 | `--log-level <lvl>` | _(env `NVPAIR_LOG_LEVEL` or `info`)_ | `debug` \| `info` \| `warn` \| `error` |
 | `--version` | | Print version and exit |
 
@@ -92,16 +94,17 @@ Logs go to **stderr** (shared `applog` format, same as every other NVPAIR binary
 
 On startup — **before** emitting `app:ready` — the broker spawns the scanner and (when available) node-info, `nvpair-proxy`, the workload-manager, and the cluster-manager as child processes over stdio. The proxy is spawned up front but doesn't gate `app:ready` — each of its facades announces its listen port asynchronously (see below). None of the auxiliary workers gate `app:ready`.
 
-**`nvpair-node-scanner`** (the consolidated discovery daemon) is spawned first. It pushes `discovery:node-discovered`, `discovery:node-updated`, and `discovery:node-removed` notifications into the broker, which maintains them in an in-memory map keyed by `id`. Clients query that map via `discovery:get-nodes` and — once they've opted in via `discovery:subscribe` — receive a `discovery:nodes-changed` notification on every store mutation. The raw `discovery:node-*` notifications are never forwarded as-is. The scanner polls healthy node-info endpoints on a staggered two-second cadence, backs consecutive remote failures off to a 30-second cap, and emits compact `discovery:node-telemetry` observations containing maximum GPU utilization, validity, and age; these remain internal to broker scheduling. The broker registers this node's local service ports (`ni`/`er`/`wl`/`cl`/`em`, plus `ol`/`lm`/`lc` from the engine poller) with the daemon over the same link, so the daemon can advertise them all in one `_nvpair-node` record.
+**`nvpair-node-scanner`** (the consolidated discovery daemon) is spawned first. It pushes `discovery:node-discovered`, `discovery:node-updated`, and `discovery:node-removed` notifications into the broker, which maintains them in an in-memory map keyed by `id`. Clients query that map via `discovery:get-nodes` and — once they've opted in via `discovery:subscribe` — receive a `discovery:nodes-changed` notification on every store mutation. The raw `discovery:node-*` notifications are never forwarded as-is. The scanner polls healthy node-info endpoints on a staggered two-second cadence, backs consecutive remote failures off to a 30-second cap, and emits compact `discovery:node-telemetry` observations containing maximum GPU utilization, validity, and age; these remain internal to broker scheduling. The broker registers this node's local service ports (`ni`/`er`/`wl`/`cl`/`em`/`ec`/`sb`, plus `ol`/`lm`/`lc` from the engine poller) with the daemon over the same link, so the daemon can advertise them all in one `_nvpair-node` record.
 
 **`nvpair-node-info`** is spawned next. It's a server, not an event source: it stands up the local `/v1/node-info` HTTP endpoint (GPU/CPU/memory inventory). It does not advertise itself — the broker registers its `ni` port with the scanner daemon, which carries it in the node record, and a peer's daemon fetches `/v1/node-info` over plain HTTP to enrich the node. The broker doesn't read anything back from node-info's stdout (drained and discarded). Spawning it is **optional**: if the binary can't be resolved (and no `--node-info-path` override was given) the broker logs a warning and continues serving discovery without it.
 
 **Engine advertising.** The broker runs an internal 5 s poll loop against local
-Ollama (`GET /`), LM Studio (`GET /v1/models`), and llama.cpp (`GET /health`)
+Ollama (`GET /`), LM Studio (`GET /v1/models`), llama.cpp (`GET /health`), and
+Colibri (`GET /health`, which answers 200 only once its model has loaded)
 at their configured backend ports and reconciles this node's engine registration
 with the scanner daemon:
 
-- engine **up** and facade **ready** → register `ol` / `lm` / `lc` at the
+- engine **up** and facade **ready** → register `ol` / `lm` / `lc` / `co` at the
   promoted facade port, never the private backend port;
 - engine **down** → unregister it.
 
@@ -160,7 +163,7 @@ Two classes of proxy notification are **not** re-emitted under any
 telemetry, and discovery snapshot. It smooths fresh utilization into pressure
 0–3, uses neutral pressure 1 for invalid/missing/older-than-10-second samples,
 and orders by `pending + gpuPressure`, then pressure, then stable UUID. Load is
-node-wide across Ollama, LM Studio, and llama.cpp because they normally contend
+node-wide across Ollama, LM Studio, llama.cpp, and Colibri because they normally contend
 for the same resources. Each engine-specific `schedule:priority` carries
 `{engine,nodes,ranks}` and refreshes when order, pending counts, or pressure
 changes. The broker caches, generation-orders, and replays the full
@@ -173,9 +176,38 @@ three live feeds.
 
 **`nvpair-cluster-manager`** owns the node's stable cryptographic identity (a self-generated UUID + Ed25519 self-signed certificate), the trusted-node store, and the EAP-NOOB PIN-based pairing flow that bootstraps mTLS trust between machines. Like ollama-proxy it's a full bidirectional JSON-RPC peer, and like the rest it's supervised **optionally and non-fatally**: a missing default sibling (and no `--cluster-manager-path`) just means the broker runs without cluster pairing. The broker is a **generic relay** for it in both directions: any `cluster:*` or `nodes:*` request a client sends is forwarded verbatim and the response (result or JSON-RPC error) is relayed straight back, and every notification the manager pushes is forwarded to the client unchanged. Unlike the proxy stream these events are not opt-in — they're low-volume, important pairing/membership pushes (`cluster:invite-received`, `cluster:identity-changed`, `nodes:changed`, ...), so they always flow. `errors:report` / `errors:clear` are the one exception: like the proxy's, they target `nvpair-errors` (which the broker doesn't supervise) and are dropped. Because pairing calls drive multi-round-trip inter-node network exchanges, the relay's per-call timeout is more generous (30 s) than the proxy's local control-plane timeout.
 
+**`nvpair-sandbox`** holds this node's OpenShell execution policy, its job
+environment, and the sandboxed job runs, and is supervised the same optional,
+non-fatal way (`--sandbox-path`). The broker is a **generic relay** for its whole
+namespace: any `sandbox:*` request is forwarded verbatim and the worker's result
+or JSON-RPC error comes straight back; with no worker supervised the caller gets
+`-32000 "sandbox not available"`. The relay is the synchronous, request/reply
+shape used by the settings worker, which fits it: policy and env reads are local
+file I/O and only `sandbox:policies` dials peers, each peer read bounded
+service-side. When this node has a cluster dir the broker also spawns it with
+`--cluster-dir` and `--serve :14324` and registers that `sb` port on the node's
+discovery record, so a peer can fetch `GET /v1/policy`. That listener stays bound
+for the life of the process and admits clients from live membership, so a cluster
+join or leave restarts neither the worker nor its registration. Peer traffic is
+mutual TLS pinned to the trusted-node store — an unpaired client is refused — and
+the broker never forwards peer credentials, which is why a client can read a
+peer's policy only through its own local node. The worker sends two kinds of
+notification. Agent turns arrive as the engine proxy's `workload:started` /
+`workload:completed` / `workload:errored` events (`kind: "agent"`): the broker
+stamps `originatedFrom` and routes them exactly like a proxy's — into the
+workload store, the scheduler feed, the `workloads:*` client stream and the
+`nvpair-workload-manager` broadcast. `sandbox:readiness {ready}` says whether
+the sandbox is on with a Ready runtime: the broker registers the `sr` discovery
+marker on port 14324 while it is true (and a cluster dir is configured) and
+withdraws it when it turns false or the worker exits. Every node's discovery
+then carries `sandboxReady` on that node's `AvailableNode`, which the
+scheduler's sandbox preference reads. Anything else the worker writes is
+dropped. See [`nvpair-sandbox`](../nvpair-sandbox/README.md) for the policy
+schema, the job limits, the `/v1/policy` surface, and the agent-turn payload.
+
 Shared lifecycle for all workers:
 
-- Path resolution: the explicit `--scanner-path` / `--node-info-path` / `--proxy-path` / `--workload-manager-path` / `--cluster-manager-path` (and the analogous flags for errors / engine-manager / manual-nodes / settings; every engine's facade lives in the single process at `--proxy-path`, with `--proxy-engines` choosing which are enabled) if set, otherwise the same-named `./<binary>` (with `.exe` on Windows) in the broker's current working directory. No PATH fallback — a clear "not found" beats a surprising stale binary. A missing scanner is fatal (it's the broker's core job); every other worker is optional.
+- Path resolution: the explicit `--scanner-path` / `--node-info-path` / `--proxy-path` / `--workload-manager-path` / `--cluster-manager-path` (and the analogous flags for errors / engine-manager / manual-nodes / settings / scheduler / sandbox; every engine's facade lives in the single process at `--proxy-path`, with `--proxy-engines` choosing which are enabled) if set, otherwise the same-named `./<binary>` (with `.exe` on Windows) in the broker's current working directory. No PATH fallback — a clear "not found" beats a surprising stale binary. A missing scanner is fatal (it's the broker's core job); every other worker is optional.
 - Log level: the broker's currently resolved level is forwarded at spawn time via `--log-level <lvl>`. Runtime `log/set-level` requests are fanned out to every running child over its stdin (see `log/set-level` below).
 - Hidden console window on Windows (`CREATE_NO_WINDOW`).
 - Shutdown: when the broker exits (signal, peer EOF, or `shutdown` RPC) it closes ingress at the proxy so no new inference arrives, asks engine-manager to stop its engines (`engine:prepare-shutdown`) while everything else is still up, then closes every remaining worker's stdin.
@@ -542,7 +574,26 @@ Any other `engine:*` request is forwarded to `nvpair-engine-manager` verbatim an
 
 #### `settings/<method>` (generic relay)
 
-Any `settings/*` request is forwarded to `nvpair-node-settings` and its response relayed back: `settings/get-force-ports`, `settings/set-force-ports`, `settings/get-cluster-id`, `settings/set-cluster-id`, `settings/get-cluster-auto-sync`, `settings/set-cluster-auto-sync`, `settings/get-cluster-friendly-name`, `settings/set-cluster-friendly-name`. Error `-32000 "node-settings not available"` when no settings worker is supervised.
+Any `settings/*` request is forwarded to `nvpair-node-settings` and its response relayed back: `settings/get-force-ports`, `settings/set-force-ports`, `settings/get-cluster-id`, `settings/set-cluster-id`, `settings/get-cluster-auto-sync`, `settings/set-cluster-auto-sync`, `settings/get-cluster-friendly-name`, `settings/set-cluster-friendly-name`, `settings/get-prefer-sandbox-nodes`, `settings/set-prefer-sandbox-nodes`. Error `-32000 "node-settings not available"` when no settings worker is supervised.
+
+The routing preference behind the last two is consumed here rather than relayed:
+the broker reads it when the settings worker starts, keeps it from each
+`routing/prefer-sandbox-nodes` notification, and hands it to
+`nvpair-job-scheduler` as `scheduler:set-prefer-sandbox {enabled}` on every
+change and on every scheduler spawn while it is on.
+
+#### `sandbox:<method>` (generic relay)
+
+Any request whose method starts with `sandbox:` is forwarded to `nvpair-sandbox`
+verbatim and its result or JSON-RPC error is relayed straight back, so the whole
+namespace is reachable without enumerating methods. The worker defines the
+surface — `sandbox:policy-get` / `sandbox:policy-set`, `sandbox:env-get` /
+`sandbox:env-set`, `sandbox:job-run` / `sandbox:job-list`, and the fan-out
+`sandbox:policies` (see
+[`nvpair-sandbox`](../nvpair-sandbox/README.md)) — and replies `-32601` for
+anything else; the broker adds no methods of its own and does not validate the
+payload. Error `-32000 "sandbox not available"` when no sandbox worker is
+supervised.
 
 #### `node/add` / `node/remove` / `nodes/list` (manual nodes)
 
@@ -627,8 +678,8 @@ Attach to a pre-existing endpoint:
 ## What this version intentionally does NOT do (yet)
 
 - **Engine-advertise control surface.** Engine registration is auto-driven only:
-  the broker tracks local Ollama, LM Studio, and llama.cpp and registers `ol`,
-  `lm`, or `lc` with the daemon while each is up. There's no manual-advertise
+  the broker tracks local Ollama, LM Studio, llama.cpp, and Colibri and
+  registers `ol`, `lm`, `lc`, or `co` with the daemon while each is up. There's no manual-advertise
   RPC (custom service, port, name, or TXT), and no way to advertise anything
   other than the detected engines.
 - **node-info control surface.** node-info is spawned and torn down with the broker, and the broker pushes it only two things over stdin: the log level, and this node's cluster principal (`nodeinfo:set-cluster-identity`, sent on spawn and on every membership or pin-set change, because node-info holds no cluster dir and so cannot read membership itself). Otherwise it's hands-off: the broker registers its port with the daemon (which enriches over plain HTTP) but doesn't pass through TLS material (`--cert` / `--key` / `--client-ca`) or a custom `--port`, and exposes no RPC to query or reconfigure it. It runs with its own defaults plus those two pushes.

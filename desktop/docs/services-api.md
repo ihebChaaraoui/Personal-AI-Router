@@ -32,6 +32,7 @@
 - ⚠️ nvpair-job-scheduler → scheduler:get-interval
 - ⚠️ nvpair-job-scheduler → scheduler:get-status
 - ⚠️ nvpair-job-scheduler → scheduler:set-interval
+- ⚠️ nvpair-job-scheduler → scheduler:set-prefer-sandbox
 - ⚠️ nvpair-job-scheduler → scheduler:tick
 - ⚠️ nvpair-node-info → n/a
 - ⚠️ nvpair-node-settings → settings/get-cluster-auto-sync
@@ -47,6 +48,7 @@
 - ⚠️ nvpair-ui-broker → engine:set-reserved-port
 - ⚠️ nvpair-ui-broker → engine:unsubscribe
 - ⚠️ nvpair-ui-broker → internal:set-reserved-port
+- ⚠️ nvpair-ui-broker → sandbox:readiness
 - ⚠️ nvpair-ui-broker → workloads:unsubscribe
 
 ### Backend binaries not listed in `modular-binaries.ts`
@@ -147,6 +149,7 @@
 | `scheduler:get-interval` | request (we call) | ⚠️ not called |
 | `scheduler:get-status` | request (we call) | ⚠️ not called |
 | `scheduler:set-interval` | request (we call) | ⚠️ not called |
+| `scheduler:set-prefer-sandbox` | request (we call) | ⚠️ not called |
 | `scheduler:tick` | request (we call) | ⚠️ not called |
 | `workloads:remove` | request (we call) | ✅ yes |
 | `workloads:upsert` | request (we call) | ✅ yes |
@@ -187,14 +190,17 @@
 | `connection/cluster-auto-sync` | notification (we consume) | ➖ ignored |
 | `connection/cluster-identity` | notification (we consume) | ✅ yes |
 | `ready` | notification (we consume) | ✅ yes |
+| `routing/prefer-sandbox-nodes` | notification (we consume) | ➖ ignored |
 | `settings/get-cluster-auto-sync` | request (we call) | ⚠️ not called |
 | `settings/get-cluster-friendly-name` | request (we call) | ✅ yes |
 | `settings/get-cluster-id` | request (we call) | ✅ yes |
 | `settings/get-force-ports` | request (we call) | ⚠️ not called |
+| `settings/get-prefer-sandbox-nodes` | request (we call) | ✅ yes |
 | `settings/set-cluster-auto-sync` | request (we call) | ⚠️ not called |
 | `settings/set-cluster-friendly-name` | request (we call) | ✅ yes |
 | `settings/set-cluster-id` | request (we call) | ✅ yes |
 | `settings/set-force-ports` | request (we call) | ⚠️ not called |
+| `settings/set-prefer-sandbox-nodes` | request (we call) | ✅ yes |
 
 ## nvpair-proxy
 
@@ -284,6 +290,8 @@
 | `node/updated` | request (we call) | ✅ yes |
 | `nodes/list` | request (we call) | ✅ yes |
 | `ready` | request (we call) | ✅ yes |
+| `routing/prefer-sandbox-nodes` | request (we call) | ➖ ignored |
+| `sandbox:readiness` | request (we call) | ⚠️ not called |
 | `workloads:get-initial` | request (we call) | ✅ yes |
 | `workloads:remove` | request (we call) | ✅ yes |
 | `workloads:subscribe` | request (we call) | ✅ yes |

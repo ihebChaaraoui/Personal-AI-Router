@@ -86,6 +86,7 @@ for proc in \
   "nvpair-cluster-manager" \
   "nvpair-job-scheduler" \
   "nvpair-errors" \
+  "nvpair-sandbox" \
   "nvpair-ui-broker"; do
   pkill -TERM -x "$proc" 2>/dev/null || true
 done
@@ -97,7 +98,8 @@ if [ -x "$FW" ]; then
   # upgrade's leftover firewall entries are removed too; --remove on a path
   # that was never added is a no-op.
   for bin in nvpair-proxy ollama-proxy lmstudio-proxy nvpair-node-info nvpair-node-scanner \
-             nvpair-workload-manager nvpair-errors nvpair-cluster-manager nvpair-engine-manager; do
+             nvpair-workload-manager nvpair-errors nvpair-cluster-manager nvpair-engine-manager \
+             nvpair-sandbox; do
     "$FW" --remove "$APP_PATH/Contents/Resources/cli-bin/$bin" >/dev/null 2>&1 || true
   done
 fi

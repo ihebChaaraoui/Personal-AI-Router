@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => ({
         callProcess: vi.fn(),
         callProxy: vi.fn(),
         sendProcess: vi.fn(),
-        reportError: vi.fn()
+        reportError: vi.fn(),
+        refreshLocalEngineModels: vi.fn(async () => undefined)
     }
 }))
 
@@ -102,6 +103,15 @@ describe('unified settings bridge', () => {
             }),
             MODULAR_ENGINE_LIFECYCLE_CALL_TIMEOUT_MS
         )
+    })
+
+    it('asks the local supervisor to re-pull a provider model list', async () => {
+        const result = await handleServiceBridgeInvoke('engines:refresh-models', {
+            engineType: 'ollama'
+        })
+        expect(result).toBeNull()
+        expect(mocks.supervisor.refreshLocalEngineModels).toHaveBeenCalledWith('ollama')
+        expect(mocks.supervisor.callProcess).not.toHaveBeenCalled()
     })
 
     it('validates full snapshots and reports unsupported older devices', async () => {

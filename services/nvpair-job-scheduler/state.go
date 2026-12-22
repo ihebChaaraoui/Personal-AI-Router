@@ -35,9 +35,14 @@ type removeParams struct {
 // scheduledOn attribution matched against it — survives a PC rename.
 // Every node the broker publishes carries a hostUuid (manual nodes learn theirs
 // from node-info), so there is no id fallback.
+//
+// SandboxReady is the broker's mark for a node whose sandbox is enabled and
+// whose runtime is Ready (absent = false); the prefer-sandbox setting ranks such
+// nodes first.
 type availableNode struct {
-	ID       string `json:"id"`
-	HostUUID string `json:"hostUuid"`
+	ID           string `json:"id"`
+	HostUUID     string `json:"hostUuid"`
+	SandboxReady bool   `json:"sandboxReady"`
 }
 
 // key is the node's operational identity: its hostUuid, matching the value
@@ -59,9 +64,9 @@ type wlKey struct {
 	id     string
 }
 
-// applyNodesChanged replaces the node universe with the broker's latest
-// discovery snapshot (a bare array of nodes). It reports whether the set
-// changed, so callers can skip no-op recomputes.
+// applyNodesChanged replaces the node universe and its sandbox-ready subset
+// with the broker's latest discovery snapshot (a bare array of nodes). It
+// reports whether either set changed, so callers can skip no-op recomputes.
 func (m *Manager) applyNodesChanged(params json.RawMessage) bool {
 	var nodes []availableNode
 	if err := json.Unmarshal(params, &nodes); err != nil {
@@ -69,14 +74,19 @@ func (m *Manager) applyNodesChanged(params json.RawMessage) bool {
 		return false
 	}
 	set := make(map[string]bool, len(nodes))
+	ready := make(map[string]bool)
 	for _, n := range nodes {
 		if k := n.key(); k != "" {
 			set[k] = true
+			if n.SandboxReady {
+				ready[k] = true
+			}
 		}
 	}
 	m.mu.Lock()
-	changed := !sameNodeSet(m.nodes, set)
+	changed := !sameNodeSet(m.nodes, set) || !sameNodeSet(m.sandboxReady, ready)
 	m.nodes = set
+	m.sandboxReady = ready
 	for hostUUID := range m.telemetry {
 		if !set[hostUUID] {
 			delete(m.telemetry, hostUUID)

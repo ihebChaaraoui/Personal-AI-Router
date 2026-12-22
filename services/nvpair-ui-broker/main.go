@@ -33,6 +33,7 @@ func main() {
 	engineMgrPath := flag.String("engine-manager-path", "", "path to nvpair-engine-manager binary (default: ./nvpair-engine-manager in the current working directory)")
 	manualNodesPath := flag.String("manual-nodes-path", "", "path to nvpair-manual-nodes binary (default: ./nvpair-manual-nodes in the current working directory)")
 	settingsPath := flag.String("settings-path", "", "path to nvpair-node-settings binary (default: ./nvpair-node-settings in the current working directory)")
+	sandboxPath := flag.String("sandbox-path", "", "path to nvpair-sandbox binary (default: ./nvpair-sandbox in the current working directory)")
 	clusterMgrPath := flag.String("cluster-manager-path", "", "path to nvpair-cluster-manager binary (default: ./nvpair-cluster-manager in the current working directory)")
 	schedulerPath := flag.String("scheduler-path", "", "path to nvpair-job-scheduler binary (default: ./nvpair-job-scheduler in the current working directory)")
 	clusterDirFlag := flag.String("cluster-dir", "", "cluster config dir (node.crt/node.key + trusted/) the broker passes to its mDNS workers (nvpair-errors, nvpair-workload-manager, nvpair-node-info, nvpair-node-scanner, nvpair-manual-nodes) to enable cluster-scoped inter-node mTLS; defaults to the per-user Nvidia Corporation/Personal AI Router cluster/ dir, where nvpair-cluster-manager mints them")
@@ -190,6 +191,16 @@ func main() {
 		resolvedSettings = ""
 	}
 
+	// nvpair-sandbox is auxiliary too, resolved with the same rules.
+	resolvedSandbox, err := resolveSandboxPath(*sandboxPath)
+	if err != nil {
+		if *sandboxPath != "" {
+			fatalf("sandbox binary: %v", err)
+		}
+		slog.Warn("sandbox binary not found; broker will run without sandbox policy/execution", "err", err)
+		resolvedSandbox = ""
+	}
+
 	// nvpair-cluster-manager is auxiliary too, resolved with the same rules: an
 	// explicit --cluster-manager-path that doesn't exist is a loud operator
 	// mistake (fatal), but an absent default sibling just means the broker
@@ -255,6 +266,7 @@ func main() {
 		engineMgr:    resolvedEngineMgr,
 		manualNodes:  resolvedManualNodes,
 		settings:     resolvedSettings,
+		sandbox:      resolvedSandbox,
 		clusterMgr:   resolvedClusterMgr,
 		scheduler:    resolvedScheduler,
 		clusterDir:   clusterDir,
@@ -364,6 +376,10 @@ func resolveManualNodesPath(override string) (string, error) {
 
 func resolveSettingsPath(override string) (string, error) {
 	return resolveSiblingBinary(override, "nvpair-node-settings", "--settings-path")
+}
+
+func resolveSandboxPath(override string) (string, error) {
+	return resolveSiblingBinary(override, "nvpair-sandbox", "--sandbox-path")
 }
 
 func resolveClusterManagerPath(override string) (string, error) {

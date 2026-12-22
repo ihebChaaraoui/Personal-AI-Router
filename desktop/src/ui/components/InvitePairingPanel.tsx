@@ -3,7 +3,10 @@
 
 import { Button, Flex, Stack, Text } from '@nvidia/foundations-react-core'
 import { InlineErrorBanner } from './InlineErrorBanner'
-import { INCORRECT_PIN_SENDER_MESSAGE } from '@/ui/utils/cluster-invite-error'
+import {
+    ALREADY_CLUSTERED_MESSAGE,
+    INCORRECT_PIN_SENDER_MESSAGE
+} from '@/ui/utils/cluster-invite-error'
 import type { Invite } from '@/shared/types/cluster'
 
 interface InvitePairingPanelProps {
@@ -101,7 +104,7 @@ export function InvitePairingPanel({
               ? 'Invite canceled.'
               : invite.state === 'rejected'
                 ? invite.reason === 'already-clustered'
-                    ? 'That node is already in a cluster.'
+                    ? ALREADY_CLUSTERED_MESSAGE
                     : 'The other node refused the invite.'
                 : invite.state === 'expired'
                   ? 'The invite expired before it was confirmed.'

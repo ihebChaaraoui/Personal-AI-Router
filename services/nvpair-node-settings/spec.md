@@ -6,22 +6,23 @@ SPDX-License-Identifier: Apache-2.0
 # Microservice: Node Settings (`nvpair-node-settings`)
 
 ## 1. Purpose
-A typed key-value datastore for per-node preferences, persisted to a single JSON file in the per-user data directory and exposed to the supervising broker over newline-delimited JSON-RPC 2.0. It owns exactly four settings — `force_ports`, `cluster_auto_sync`, `cluster_id`, `cluster_friendly_name` — and guarantees that a value acknowledged to a caller is a value already committed to disk.
+A typed key-value datastore for per-node preferences, persisted to a single JSON file in the per-user data directory and exposed to the supervising broker over newline-delimited JSON-RPC 2.0. It owns exactly five settings — `force_ports`, `cluster_auto_sync`, `cluster_id`, `cluster_friendly_name`, `prefer_sandbox_nodes` — and guarantees that a value acknowledged to a caller is a value already committed to disk.
 
-It is deliberately a *pure datastore*: no business logic, no value generation, no cross-setting inference, and no defaulting beyond one product default (`force_ports`). Every consumer that acts on a setting — the broker's managed-port reconciliation, the cluster identity restore path, the UI's cluster affordances — interprets the stored value itself. That separation is what lets the clustering and node-joining semantics evolve without touching this service's wire contract.
+It is deliberately a *pure datastore*: no business logic, no value generation, no cross-setting inference, and no defaulting beyond one product default (`force_ports`). Every consumer that acts on a setting — the broker's managed-port reconciliation, the cluster identity restore path, the UI's cluster affordances, the scheduler's sandbox-first routing — interprets the stored value itself. That separation is what lets the clustering and node-joining semantics evolve without touching this service's wire contract.
 
 ## 2. Scope
 **In scope**
 - Load, validate the *shape* of, and persist `settings.json` for the current user.
-- Serve a getter and a setter for each of the four settings over JSON-RPC.
+- Serve a getter and a setter for each of the five settings over JSON-RPC.
 - Guarantee atomic, permission-pinned writes and a durable-before-acknowledged ordering.
 - Recover from a malformed settings file without wedging its callers.
-- Push `connection/cluster-identity` and `connection/cluster-auto-sync` on change so live consumers do not poll.
+- Push `connection/cluster-identity`, `connection/cluster-auto-sync`, and `routing/prefer-sandbox-nodes` on change so live consumers do not poll.
 
 **Out of scope**
 - **Interpreting any setting.** `force_ports` is acted on by `nvpair-ui-broker`'s managed-port reconciliation; `cluster_id` and `cluster_friendly_name` mirror the identity `nvpair-cluster-manager` owns, and the broker replays them into it on startup.
 - **Cluster identity, pairing, trust, and membership** — owned entirely by `nvpair-cluster-manager`, which mints or adopts the cluster id and keeps its own durable admission state. This service stores the broker-facing mirror as an opaque `cluster_id` string and never derives, validates, or authorizes anything from it.
 - **Port ownership or process termination.** `force_ports` is a policy flag only; the authority to reconcile a port belongs to the broker and `nvpair-engine-manager`.
+- **Routing.** `prefer_sandbox_nodes` is a preference only; choosing the node that serves a request, including which nodes' sandboxes count as enabled and Ready, belongs to `nvpair-job-scheduler`.
 - **Engine and proxy port persistence** — owned by `nvpair-engine-manager` and by `nvpair-proxy`, which keeps one persisted-port file per engine.
 - **Manual peer addresses** — owned by `nvpair-manual-nodes`, which persists `manual-nodes.json` in the same directory.
 - **Error reporting and the node's error list** — owned by `nvpair-errors`, which holds it as session state in memory.
@@ -33,12 +34,13 @@ It is deliberately a *pure datastore*: no business logic, no value generation, n
 - **Mirror a cluster change**: when `nvpair-cluster-manager` reports `cluster:identity-changed` (founding, adopting an inviter's cluster, or leaving), the broker persists it with `settings/set-cluster-id` and then `settings/set-cluster-friendly-name`.
 - **Restore cluster identity**: every time the broker spawns `nvpair-cluster-manager`, it reads `settings/get-cluster-id` and, when non-empty, `settings/get-cluster-friendly-name`, and replays both with `cluster:set-identity`. The first spawn does this synchronously before the broker reports `app:ready`.
 - **Live cluster identity**: after a successful `settings/set-cluster-id`, the service emits `connection/cluster-identity {"id": "<id>"}`. The broker re-emits it verbatim; the desktop client re-reads the friendly name, refreshes the cluster manager with `cluster:set-identity`, and updates the UI without polling.
+- **Prefer sandbox nodes**: the desktop switch calls `settings/set-prefer-sandbox-nodes {"value": true}` through the broker relay. The service persists it, responds `{"ok": true}`, and emits `routing/prefer-sandbox-nodes {"value": true}`. The broker reads `settings/get-prefer-sandbox-nodes` when this worker starts and pushes each later change to the scheduler, so requests entering through this node go first to cluster nodes whose sandbox is enabled and Ready.
 - **Cold-start a live consumer**: because the pushes are change-only, a client that attaches mid-session calls `settings/get-cluster-id` once for the current value and lives on the push thereafter.
 - **Managed-port policy check**: the broker calls `settings/get-force-ports` while preparing the managed Ollama (`:11434`) and LM Studio (`:1234`) compatibility facades, and before reserving an inherited `OLLAMA_HOST` loopback alias. It treats an unreadable policy as *blocked* rather than as permission to act. The llama.cpp facade has no compatibility-port takeover, so preparing it never reads this setting.
 - **Edge case — first run**: no `settings.json` exists. The service starts with product defaults (`force_ports: true`, everything else zero-valued) and writes the file on the first successful setter.
 - **Edge case — malformed file**: the file is unparseable. The service renames it aside to `<path>.corrupt-<unix-ts>`, starts with defaults, and stays fully responsive; it never refuses to start, because a parse error must not wedge every settings call behind a file the user has to find and delete by hand.
 - **Edge case — persist failure**: the write or rename fails (a lock from an anti-malware scanner, a full or read-only volume). The setter answers `-32603` and the in-memory value is left untouched, so the service never advertises a value the disk does not agree with.
-- **Edge case — missing key in an older file**: a file written before `force_ports` existed is decoded *over* the product defaults, so the absent key resolves to `true`. An explicitly persisted `false` still wins and remains a real opt-out.
+- **Edge case — missing key in an older file**: a file written before `force_ports` existed is decoded *over* the product defaults, so the absent key resolves to `true`. An explicitly persisted `false` still wins and remains a real opt-out. A file written before `prefer_sandbox_nodes` existed resolves that key to `false`, so upgrading never changes how requests are routed.
 - **Edge case — unknown keys on disk**: keys the current schema does not define are dropped on load and are absent from the next write. Schema growth and shrinkage both need no migration step.
 
 ## 4. Open Questions / Risks
@@ -46,19 +48,19 @@ It is deliberately a *pure datastore*: no business logic, no value generation, n
 - **Membership predicate deliberately not on the wire**: `connection/cluster-identity` carries the raw `cluster_id` and no `clustered` boolean. Consumers derive "are we in a cluster?" locally from `id != ""`. That derivation is duplicated at every consumer on purpose, so the predicate can grow beyond a non-empty id without a wire-format change. The cost is that the duplicated check must be updated in every consumer when it does.
 - **Risk — two writers mirror the same cluster change**: both the broker and the desktop client write `cluster_id` and `cluster_friendly_name` when the cluster manager reports `cluster:identity-changed`, in opposite orders. Each setter is atomic and both write the same values, so the file converges, but every cluster change emits `connection/cluster-identity` twice and the first push can precede the matching friendly name.
 - **Risk — settings path fallback divergence**: `defaultSettingsPath()` falls back from the per-user data directory to the executable's directory and then to a bare relative `settings.json`. If `appdir.Path()` ever fails, two processes started from different working directories resolve different files and silently disagree about settings. The canonical location is the per-user data directory; the fallbacks are not a supported configuration and callers that care should pass `--settings` explicitly.
-- **Risk — dropped push**: a push is emitted after the response and its failure is non-fatal. A consumer that misses one shows stale cluster state until it re-queries. The getters are the recovery path; there is no push replay.
+- **Risk — dropped push**: a push is emitted after the response and its failure is non-fatal. A consumer that misses one acts on a stale value — stale cluster state, or the previous sandbox routing preference — until it re-queries. The getters are the recovery path; there is no push replay.
 - **Risk — no file watch**: the service is the only writer it knows about. An external edit to `settings.json` while it runs is invisible until restart, and the next setter overwrites it wholesale.
 - **Risk — no size or content bound on string settings**: `cluster_id` and `cluster_friendly_name` accept any JSON string. The 1 MiB codec frame cap is the only practical limit.
 
 ## 5. Requirements
 
 **Functional**
-- Expose a getter and a setter for each of `force_ports`, `cluster_auto_sync`, `cluster_id`, and `cluster_friendly_name` as `settings/get-*` and `settings/set-*` JSON-RPC requests.
+- Expose a getter and a setter for each of `force_ports`, `cluster_auto_sync`, `cluster_id`, `cluster_friendly_name`, and `prefer_sandbox_nodes` as `settings/get-*` and `settings/set-*` JSON-RPC requests.
 - Return `{"value": <T>}` from every getter and `{"ok": true}` from every successful setter.
 - Reject a setter whose `params` is not an object carrying a present, correctly-typed `value` with `-32602`, without mutating state.
 - Persist the complete settings file before acknowledging any setter, and leave in-memory state unchanged if the write fails.
-- Emit `ready {"version": …}` once on startup, and emit `connection/cluster-identity` / `connection/cluster-auto-sync` after each successful `settings/set-cluster-id` / `settings/set-cluster-auto-sync` respectively. Emit no push for the other two setters.
-- Answer `-32601` for any unknown method, including the `connection/*` notification names, which are outbound-only and are not requests.
+- Emit `ready {"version": …}` once on startup, and emit `connection/cluster-identity` / `connection/cluster-auto-sync` / `routing/prefer-sandbox-nodes` after each successful `settings/set-cluster-id` / `settings/set-cluster-auto-sync` / `settings/set-prefer-sandbox-nodes` respectively. Emit no push for the other two setters.
+- Answer `-32601` for any unknown method, including the `connection/*` and `routing/*` notification names, which are outbound-only and are not requests.
 - Handle `log/set-level` as both a request and a notification, and `shutdown` as a request that acknowledges and then stops the read loop.
 
 **Non-functional**
@@ -79,7 +81,8 @@ It is deliberately a *pure datastore*: no business logic, no value generation, n
   "force_ports": true,
   "cluster_auto_sync": false,
   "cluster_id": "",
-  "cluster_friendly_name": ""
+  "cluster_friendly_name": "",
+  "prefer_sandbox_nodes": false
 }
 ```
 
@@ -126,10 +129,12 @@ Requests (broker → service):
 | `settings/set-cluster-id` | `{ value: string }` | `{ ok: true }` |
 | `settings/get-cluster-friendly-name` | — | `{ value: string }` |
 | `settings/set-cluster-friendly-name` | `{ value: string }` | `{ ok: true }` |
+| `settings/get-prefer-sandbox-nodes` | — | `{ value: boolean }` |
+| `settings/set-prefer-sandbox-nodes` | `{ value: boolean }` | `{ ok: true }` |
 | `log/set-level` | `{ level }` | `{ level }` |
 | `shutdown` | — | `null` |
 
-Notifications (service → broker): `ready {version}` once on startup; `connection/cluster-identity {id}` after each successful `settings/set-cluster-id`; `connection/cluster-auto-sync {value}` after each successful `settings/set-cluster-auto-sync`. `log/set-level` is also accepted as an inbound notification, in which case the level changes with no response. Any other inbound notification is logged and ignored.
+Notifications (service → broker): `ready {version}` once on startup; `connection/cluster-identity {id}` after each successful `settings/set-cluster-id`; `connection/cluster-auto-sync {value}` after each successful `settings/set-cluster-auto-sync`; `routing/prefer-sandbox-nodes {value}` after each successful `settings/set-prefer-sandbox-nodes`. `log/set-level` is also accepted as an inbound notification, in which case the level changes with no response. Any other inbound notification is logged and ignored.
 
 ### 7.1 Local interface (UI Broker ↔ Node Settings)
 
@@ -140,8 +145,9 @@ The broker is also a direct caller in its own right, not only a relay:
 - `settings/get-force-ports` while preparing the managed Ollama and LM Studio facades and the inherited `OLLAMA_HOST` alias.
 - `settings/get-cluster-id` and `settings/get-cluster-friendly-name` each time it spawns `nvpair-cluster-manager`, to replay the identity with `cluster:set-identity`.
 - `settings/set-cluster-id` then `settings/set-cluster-friendly-name` on each `cluster:identity-changed` from the cluster manager. These writes run off the cluster manager's reader and log failures rather than surfacing them, because the cluster manager already holds the authoritative state.
+- `settings/get-prefer-sandbox-nodes` each time this worker starts, to seed `nvpair-job-scheduler` with the current routing preference.
 
-The broker re-emits `connection/cluster-identity` and `connection/cluster-auto-sync` to its own clients verbatim and unconditionally — there is no opt-in subscription for these two. Every other notification from this service is ignored by the broker, except `errors:report` / `errors:clear`, which the broker routes into the errors pipeline like any other producer's.
+The broker re-emits `connection/cluster-identity` and `connection/cluster-auto-sync` to its own clients verbatim and unconditionally — there is no opt-in subscription for these two. It consumes `routing/prefer-sandbox-nodes` itself and pushes each new value to `nvpair-job-scheduler`. Every other notification from this service is ignored by the broker, except `errors:report` / `errors:clear`, which the broker routes into the errors pipeline like any other producer's.
 
 ### 7.2 Settings schema and defaults
 
@@ -151,10 +157,13 @@ The broker re-emits `connection/cluster-identity` and `connection/cluster-auto-s
 | `cluster_auto_sync` | boolean | `false` | `connection/cluster-auto-sync` | none at runtime; no UI editor |
 | `cluster_id` | string | `""` | `connection/cluster-identity` | broker replay into `nvpair-cluster-manager`; desktop cluster state |
 | `cluster_friendly_name` | string | `""` | no | broker replay into `nvpair-cluster-manager`; desktop cluster snapshot; `nvpair-tui` Nodes and Service tabs |
+| `prefer_sandbox_nodes` | boolean | `false` | `routing/prefer-sandbox-nodes` | broker, which pushes it to `nvpair-job-scheduler`; desktop routing switch |
 
-`nvpair-tui` reads and writes only `cluster_friendly_name` through the broker relay: it edits the name on its Service tab and shows it on its Nodes tab. It offers no editor for the other three settings.
+`nvpair-tui` reads and writes only `cluster_friendly_name` through the broker relay: it edits the name on its Service tab and shows it on its Nodes tab. It offers no editor for the other four settings.
 
-`force_ports` is the one product default: the file is decoded *over* `defaultSettings()`, so a missing key enables the recommended managed-port policy while an explicitly persisted `false` remains an opt-out. The other three default to their Go zero values.
+`force_ports` is the one product default: the file is decoded *over* `defaultSettings()`, so a missing key enables the recommended managed-port policy while an explicitly persisted `false` remains an opt-out. The other four default to their Go zero values.
+
+`prefer_sandbox_nodes` defaults to `false` so that a node keeps its existing routing until the user opts in. When it is `true`, requests entering through this node go first to cluster nodes whose sandbox is enabled and Ready; the scheduler makes that choice, and this service never inspects sandbox state.
 
 `cluster_id` is the identity anything operational keys off; `""` means "not in a cluster". `cluster_friendly_name` is presentation metadata with no operational meaning.
 
@@ -188,7 +197,7 @@ Any other read error — an existing file that cannot be read at all — is fata
 
 ### 7.5 Push lifecycle
 
-The `connection/*` pushes are strictly **change-only**. `Run()` emits `ready` and nothing else, even when the loaded file already contains non-default cluster values. A client that needs the current value before the first change calls the getter once.
+The `connection/*` and `routing/*` pushes are strictly **change-only**. `Run()` emits `ready` and nothing else, even when the loaded file already contains non-default cluster values. A client that needs the current value before the first change calls the getter once.
 
 Each push is emitted **after** the setter's response, so a caller's completion callback always observes the notification strictly later than its own response rather than racing it. A push that fails to serialize is logged at warn level and is not retried: the response has already gone out and the file is already written, so the consumer can recover with a getter.
 
@@ -198,16 +207,16 @@ Each push is emitted **after** the setter's response, so a caller's completion c
 
 | Code | Meaning | Raised when |
 |------|---------|-------------|
-| `-32601` | method not found | any unrecognized method, including the outbound-only `connection/cluster-identity` and `connection/cluster-auto-sync` names, and any withdrawn setting's methods |
+| `-32601` | method not found | any unrecognized method, including the outbound-only `connection/cluster-identity`, `connection/cluster-auto-sync`, and `routing/prefer-sandbox-nodes` names, and any withdrawn setting's methods |
 | `-32602` | invalid params | `params` will not decode, or `value` is absent or of the wrong JSON type |
 | `-32603` | internal error | the settings file could not be persisted; the message carries the underlying storage error |
 
-The `connection/*` names returning `-32601` is a deliberate, tested property: they are notification names, never request methods, and must not acquire request aliases.
+The `connection/*` and `routing/*` names returning `-32601` is a deliberate, tested property: they are notification names, never request methods, and must not acquire request aliases.
 
 ### 7.7 Versioning
 - `settings/*` method names are namespaced and additive — a new setting is a new `get`/`set` pair, never a change to an existing one.
 - The on-disk schema evolves additively in both directions: unknown keys are dropped on load, and withdrawn keys vanish on the next write. Neither requires a migration step or a schema version field.
-- Notification payloads grow by adding optional fields. `ClusterIdentityParams` carries only `id` and `ClusterAutoSyncParams` only `value`, so either can gain fields without breaking existing consumers.
+- Notification payloads grow by adding optional fields. `ClusterIdentityParams` carries only `id`, and `ClusterAutoSyncParams` and `PreferSandboxNodesParams` only `value`, so any of them can gain fields without breaking existing consumers.
 - `Version` is stamped at build time via `-ldflags "-X main.Version=…"` from `services/versions.json` and reported in the `ready` payload and by `--version`.
 
 ## 8. Dependencies
@@ -216,16 +225,16 @@ The `connection/*` names returning `-32601` is a deliberate, tested property: th
 - **External**: the per-user filesystem location resolved by `nvpair-shared/appdir`. First-party shared packages only: `nvpair-shared/jsonrpc` (the newline-delimited codec), `nvpair-shared/ipc` (the `--ipc` transport and its platform split), `nvpair-shared/applog` (structured logging and `log/set-level`), and `nvpair-shared/appdir`. No third-party runtime services and no network dependency.
 
 ## 9. Data Ownership
-- **Owned**: the four settings and the `settings.json` file that holds them. This is one of the few workers that owns durable user state.
-- **Source of truth**: yes, for these four values. It is *not* the source of truth for anything derived from them — cluster membership belongs to `nvpair-cluster-manager`, and port ownership decisions belong to the broker and `nvpair-engine-manager`.
+- **Owned**: the five settings and the `settings.json` file that holds them. This is one of the few workers that owns durable user state.
+- **Source of truth**: yes, for these five values. It is *not* the source of truth for anything derived from them — cluster membership belongs to `nvpair-cluster-manager`, port ownership decisions belong to the broker and `nvpair-engine-manager`, and routing decisions belong to `nvpair-job-scheduler`.
 - **Storage**: a single JSON file, `settings.json`, in the per-user data directory — `%LocalAppData%\Nvidia Corporation\Personal AI Router` on Windows, `~/.config/Nvidia Corporation/Personal AI Router` on Linux, `~/Library/Application Support/Nvidia Corporation/Personal AI Router` on macOS. Directory mode `0o700`, file mode `0o600`. No database. In-memory state is a single `Settings` value guarded by a `sync.RWMutex`.
 
 ## 10. Design Constraints
 - **Performance**: getters are in-memory and effectively free. Setters cost one serialize plus one write and rename, and are on interactive settings paths only — there is no hot path here. The broker's `settings/get-force-ports` reads during facade preparation, and its identity reads when it spawns `nvpair-cluster-manager`, are synchronous. Getters never touch the disk, but the read loop is serial, so a getter queued behind a setter waits for that setter's write.
-- **Scalability**: one instance per node, one peer, four settings, single-digit calls per session. Nothing here scales with cluster size.
+- **Scalability**: one instance per node, one peer, five settings, single-digit calls per session. Nothing here scales with cluster size.
 - **Reliability**: durable-before-acknowledged on every write; atomic replace so no crash yields a torn file; corrupt-file recovery keeps the service available. A persist failure is reported to the caller rather than silently swallowed. There is no retry and no write queue — the caller decides whether to retry.
 - **Security**: no network surface at all, so nothing here is remotely reachable; the only channel is the parent's pipe. The file is per-user state pinned to `0o600` in a `0o700` directory. This service holds **no** secrets, key material, or credentials, and implements no cryptography — `cluster_id` is an opaque label, not an authenticator, and possession of it proves nothing. Cluster trust is owned entirely by `nvpair-cluster-manager`.
-- **Compliance**: no PII. The stored values are a boolean policy flag, a boolean sync preference, an opaque cluster identifier, and a user-chosen cluster label. Logs record the *presence* of `cluster_id` and `cluster_friendly_name` as booleans (`has_cluster_id`, `has_cluster_friendly_name`) rather than their values.
+- **Compliance**: no PII. The stored values are a boolean policy flag, a boolean sync preference, an opaque cluster identifier, a user-chosen cluster label, and a boolean routing preference. Logs record the *presence* of `cluster_id` and `cluster_friendly_name` as booleans (`has_cluster_id`, `has_cluster_friendly_name`) rather than their values.
 
 ## 11. Assumptions
 - The broker is always the parent: it spawns this service, owns the pipe, and is the only caller. On `stdin` EOF the service shuts down cleanly — there is no reconnect and no buffering.
@@ -247,7 +256,7 @@ The `connection/*` names returning `-32601` is a deliberate, tested property: th
 - **Parent exits** (`stdin` EOF): an orphaned datastore would serve nobody. → EOF ends the read loop and the process exits cleanly. `SIGINT` / `SIGTERM` and a `shutdown` request cancel the same context; `shutdown` acknowledges before cancelling.
 
 ## 13. Observability
-- **Logging**: structured `slog` to `stderr` via `nvpair-shared/applog`, captured by the parent's debug panel. Notable events: transport selection (stdio or IPC path); settings loaded, with `force_ports` and `cluster_auto_sync` values and *boolean presence* of the two strings; settings file missing and defaults used; malformed file renamed aside, with the backup path and parse error; per-setting persist failures; rejected and accepted `log/set-level` changes; ignored inbound notifications; unknown-method responses; shutdown cause. Values of `cluster_id` and `cluster_friendly_name` are not logged.
+- **Logging**: structured `slog` to `stderr` via `nvpair-shared/applog`, captured by the parent's debug panel. Notable events: transport selection (stdio or IPC path); settings loaded, with `force_ports`, `cluster_auto_sync`, and `prefer_sandbox_nodes` values and *boolean presence* of the two strings; settings file missing and defaults used; malformed file renamed aside, with the backup path and parse error; per-setting persist failures; rejected and accepted `log/set-level` changes; ignored inbound notifications; unknown-method responses; shutdown cause. Values of `cluster_id` and `cluster_friendly_name` are not logged.
 - **Metrics**: none. There is no metrics endpoint and no in-process counters; the call volume does not justify either. Operational insight comes from the log stream and from the broker's view of call outcomes.
 - **Alerts**: none emitted directly. A persist failure surfaces to the user as the setter's `-32603` through the broker and the UI; a blocked managed-port policy surfaces through the broker's errors pipeline, not from here.
 

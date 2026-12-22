@@ -822,6 +822,7 @@ class ModularSupervisor {
         // streams, and fans its schedule:priority out to the proxies via
         // node/set-priority (all broker-internal).
         passPath('--scheduler-path', 'job-scheduler')
+        passPath('--sandbox-path', 'sandbox')
         return [...args, ...this.logLevelArgs()]
     }
 
@@ -1946,6 +1947,15 @@ class ModularSupervisor {
             )
             if (restartFailed) await this.refreshRemoteEngineStatus(nodeId)
         }
+    }
+
+    /**
+     * Re-pull one local engine's model inventory on demand (e.g. a panel that
+     * needs the list before the next lifecycle event). The result is published
+     * through the normal `engines:state-changed` push; never throws.
+     */
+    async refreshLocalEngineModels(engineType: EngineType): Promise<void> {
+        await this.refreshEngineModels(engineManagerName(engineType), engineType)
     }
 
     /**

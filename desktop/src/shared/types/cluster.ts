@@ -36,6 +36,11 @@ export interface AvailableNode {
      * cannot be invited into another, so invite UI treats it as non-invitable.
      */
     clustered: boolean
+    /**
+     * The node's sandbox is on with a Ready runtime, so the "prefer nodes with a
+     * ready sandbox" routing preference ranks it first. Absent when not.
+     */
+    sandboxReady?: boolean
 }
 
 /**

@@ -46,7 +46,7 @@ Usage: scripts/wipe-app-data.sh [options]
 Delete all NVIDIA PAIR-owned application data (settings, logs, cluster
 identity, chat history, PAIR-managed engines under the app data root).
 
-Does NOT delete model libraries (~/.ollama, ~/.llamacpp, ~/.lmstudio/models).
+Does NOT delete model libraries (~/.ollama, ~/.llamacpp, ~/.lmstudio/models, ~/colibri-models).
 Does NOT uninstall the application binary.
 
 Options:
@@ -134,6 +134,9 @@ TARGETS+=("$CACHE_HOME/nvpair-updater|electron-updater download cache")
 TARGETS+=("$CONTROL_DIR|Removed CLI control socket directory and auth token")
 TARGETS+=("$HOME_DIR/.local/bin/nvpair|Generated Linux nvpair launcher")
 TARGETS+=("/usr/local/bin/nvpair|Generated macOS/Linux nvpair launcher (best-effort)")
+if [[ "$PLATFORM" == "linux" ]]; then
+  TARGETS+=("${XDG_DATA_HOME:-$HOME_DIR/.local/share}/nvidia-pair|Sandbox runtime payloads (the Node.js the sandbox setup installed)")
+fi
 
 if [[ "$PLATFORM" == "darwin" ]]; then
   TARGETS+=("$HOME_DIR/Library/Preferences/${APP_ID}.plist|macOS preferences")
@@ -160,6 +163,7 @@ PAIR_PROCS=(
   nvpair-cluster-manager
   nvpair-job-scheduler
   nvpair-errors
+  nvpair-sandbox
   nvpair-tui
 )
 
@@ -216,7 +220,7 @@ if [[ "$CONFIRM" -eq 0 ]]; then
   fi
   echo ""
   echo "WARNING: This permanently deletes all NVIDIA PAIR app data."
-  echo "Model libraries (~/.ollama, ~/.llamacpp, ~/.lmstudio/models) are NOT removed."
+  echo "Model libraries (~/.ollama, ~/.llamacpp, ~/.lmstudio/models, ~/colibri-models) are NOT removed."
   echo ""
   echo "Paths to remove:"
   for entry in "${TARGETS[@]}"; do

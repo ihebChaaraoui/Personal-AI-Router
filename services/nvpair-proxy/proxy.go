@@ -382,6 +382,9 @@ type Proxy struct {
 	priorityPending      map[string]int
 	priorityGPUPressure  map[string]int
 	priorityReservations map[string]int
+	// prioritySandbox holds the ranks the scheduler flagged for its
+	// prefer-sandbox setting; reserveCandidate discounts them the same way.
+	prioritySandbox map[string]bool
 
 	// appliedPriorityGeneration is the newest snapshot generation applied, so a
 	// redelivered or superseded one cannot clear reservations twice. See
@@ -2148,15 +2151,19 @@ func (p *Proxy) reserveCandidate(f *facade, candidates []candidate) ([]candidate
 
 	bestIndex := -1
 	bestOrder := len(p.priority)
-	var bestLoad uint64
+	var bestLoad int
 	for order, id := range p.priority {
 		index, ok := candidateIndex[id]
 		if !ok {
 			continue
 		}
-		load := uint64(p.priorityPending[id]) +
-			uint64(p.priorityGPUPressure[id]) +
-			uint64(p.priorityReservations[id])
+		load := p.priorityPending[id] + p.priorityGPUPressure[id] + p.priorityReservations[id]
+		// The scheduler ranked this node with the same discount (its
+		// prefer-sandbox setting); without it here a lightly loaded sandbox node
+		// would lose to an idle one and the setting would only break ties.
+		if p.prioritySandbox[id] {
+			load -= schedulerwire.SandboxPreferenceBonus
+		}
 		if bestIndex < 0 || load < bestLoad || (load == bestLoad && order < bestOrder) {
 			bestIndex = index
 			bestOrder = order
@@ -2495,6 +2502,7 @@ func (p *Proxy) setPriorityLocked(priority schedulerwire.Priority) int {
 	cleaned := append([]string(nil), priority.Nodes...)
 	pending := make(map[string]int, len(priority.Ranks))
 	gpuPressure := make(map[string]int, len(priority.Ranks))
+	sandbox := make(map[string]bool)
 	for _, rank := range priority.Ranks {
 		if rank.ID == "" {
 			continue
@@ -2509,6 +2517,9 @@ func (p *Proxy) setPriorityLocked(priority schedulerwire.Priority) int {
 		}
 		pending[rank.ID] = rank.Pending
 		gpuPressure[rank.ID] = rank.GPUPressure
+		if rank.SandboxReady {
+			sandbox[rank.ID] = true
+		}
 	}
 
 	// Unconditional, with no escape hatch for an unversioned snapshot. One used
@@ -2526,6 +2537,7 @@ func (p *Proxy) setPriorityLocked(priority schedulerwire.Priority) int {
 	p.priority = cleaned
 	p.priorityPending = pending
 	p.priorityGPUPressure = gpuPressure
+	p.prioritySandbox = sandbox
 	p.priorityReservations = make(map[string]int)
 	return len(cleaned)
 }

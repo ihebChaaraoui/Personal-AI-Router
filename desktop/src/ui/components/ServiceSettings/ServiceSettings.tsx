@@ -23,6 +23,8 @@ import getErrorString from '@/shared/utils/get-error-string'
 import { DismissibleTooltip } from '@/ui/components/DismissibleTooltip/DismissibleTooltip'
 import { isElectron } from '@/ui/api/bootstrap'
 import { InlineErrorBanner } from '@/ui/components/InlineErrorBanner'
+import RoutingSettingsCard from './RoutingSettingsCard'
+import SandboxSettingsCard from './SandboxSettingsCard'
 import ApplicationUpdatesCard from './UpdatesSettings'
 import VersionsCard from './VersionsCard'
 import WipeAppDataCard from './WipeAppDataCard'
@@ -378,6 +380,10 @@ export default function ServiceSettings() {
                     </Stack>
                 </div>
 
+                {/* The sandbox runtime only runs on Linux. */}
+                {window.windowApi.platform === 'Linux' && <SandboxSettingsCard />}
+                {/* Every OS: a Windows node routes to Linux sandbox nodes too. */}
+                <RoutingSettingsCard />
                 <ApplicationUpdatesCard />
             </Flex>
 

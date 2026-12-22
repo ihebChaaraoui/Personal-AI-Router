@@ -43,6 +43,24 @@ import type { NodeItem } from '@/shared/types/nodes'
 import type { NodeItemMetrics } from '@/shared/types/metrics'
 import type { Workload } from '@/shared/types/workloads'
 import type {
+    SandboxClusterPolicies,
+    SandboxDefaultPolicy,
+    SandboxEnvReceipt,
+    SandboxEnvSnapshot,
+    SandboxInference,
+    SandboxJob,
+    SandboxPeerTarget,
+    SandboxPolicy,
+    SandboxPolicyEngine,
+    SandboxPolicyReceipt,
+    SandboxPolicyScope,
+    SandboxRuntimeStatus,
+    SandboxSettings,
+    SandboxSettingsReceipt,
+    SandboxSetupReceipt,
+    SandboxSetupStatus
+} from '@/shared/types/sandbox'
+import type {
     AvailableNode,
     ClusterIdentityPayload,
     ClusterNode,
@@ -101,6 +119,9 @@ export interface WsInvokeChannelMap {
     'engines:get-settings': { request: EngineSettingsTarget; response: EngineSettingsSnapshot }
     'engines:preview-settings': { request: EngineSettingsRequest; response: EngineSettingsPreview }
     'engines:apply-settings': { request: EngineSettingsRequest; response: EngineSettingsReceipt }
+    // Re-pull the local engine's authoritative model inventory; the result
+    // arrives as an `engines:state-changed` push, like every other model list.
+    'engines:refresh-models': { request: { engineType: EngineType }; response: null }
     'engine:command': { request: EngineCommandPayload; response: null }
     'engine:search-hub': {
         request: { engineType: EngineType; query?: string }
@@ -113,6 +134,50 @@ export interface WsInvokeChannelMap {
 
     // Workloads
     'workloads:get-initial': { request: void; response: Record<string, Workload> }
+
+    // Sandbox — agent job policy + env on this node (nvpair-sandbox via the
+    // broker's `sandbox:*` relay). Policy/env writes are local-only; the
+    // cluster read fans out to the given peers over pin-gated mTLS.
+    'sandbox:get-policy': { request: SandboxPolicyScope | void; response: SandboxPolicy }
+    'sandbox:set-policy': {
+        request: { policy: string; engine?: SandboxPolicyEngine | '' }
+        response: SandboxPolicyReceipt
+    }
+    'sandbox:get-env': { request: void; response: SandboxEnvSnapshot }
+    'sandbox:set-env': {
+        request: { env: Record<string, string> }
+        response: SandboxEnvReceipt
+    }
+    'sandbox:get-cluster-policies': {
+        request: { peers: SandboxPeerTarget[] }
+        response: SandboxClusterPolicies
+    }
+    'sandbox:get-default-policy': { request: void; response: SandboxDefaultPolicy }
+    'sandbox:get-settings': { request: void; response: SandboxSettings }
+    'sandbox:set-settings': {
+        request: {
+            enabled: boolean
+            internetAccess: boolean
+            inference: SandboxInference
+            engines: Record<string, boolean>
+        }
+        response: SandboxSettingsReceipt
+    }
+    // "Prefer nodes with a ready sandbox": this node's routing preference, stored
+    // by nvpair-node-settings (relayed by the broker as settings/*).
+    'routing:get-prefer-sandbox-nodes': { request: void; response: { value: boolean } }
+    'routing:set-prefer-sandbox-nodes': {
+        request: { value: boolean }
+        response: { value: boolean }
+    }
+    'sandbox:get-runtime': { request: void; response: SandboxRuntimeStatus }
+    'sandbox:setup-runtime': { request: void; response: SandboxSetupReceipt }
+    'sandbox:elevate-runtime': { request: void; response: SandboxSetupReceipt }
+    'sandbox:get-setup-status': { request: void; response: SandboxSetupStatus }
+    'sandbox:run-agent': {
+        request: { prompt: string; timeoutSeconds?: number; engine?: SandboxPolicyEngine | '' }
+        response: SandboxJob
+    }
 }
 
 export type WsInvokeChannel = keyof WsInvokeChannelMap

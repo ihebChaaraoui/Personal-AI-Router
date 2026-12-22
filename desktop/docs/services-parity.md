@@ -34,7 +34,8 @@ history.
 | Cluster pairing            | Complete                        | PIN pairing, identity, membership, leave, and removal                                                                                           |
 | Cluster transport security | Backend-owned                   | Node-to-node transport security, including the proxies' cluster-mTLS inference ingress, is entirely backend; Personal AI Router implements none |
 | Settings                   | Partial                         | Cluster identity plus per-engine ports and engine arguments, local and remote; inert backend settings are not surfaced                            |
-| Model catalog search       | Backend-owned                   | `engine:catalog` serves the locked Ollama list and the cached LM Studio and llama.cpp catalogs, and searches Hugging Face for llama.cpp         |
+| Model catalog search       | Backend-owned                   | `engine:catalog` serves the locked Ollama list and the cached LM Studio, llama.cpp and Colibri catalogs, and searches Hugging Face for llama.cpp and Colibri |
+| Sandbox policy and jobs    | Integrated, runtime unverified  | `nvpair-sandbox` is broker-supervised; the node cards show, edit and fan out policy and job environment, but no job has run in a real sandbox    |
 
 ## Supervision
 
@@ -267,15 +268,17 @@ restart is entirely backend-owned: PAIR sends the same `deleteModel` command as
 for any other engine and never issues `engine:restart` itself, so the bundled
 `nvpair` terminal UI and a remote peer's deletion get the same behavior.
 
-**The full engine restart is LM Studio only.** Ollama and llama.cpp reflect a
-deletion in-process, so their manifests omit `restart_after` and their capability
-entries omit `restartsOnModelDelete`: no engine bounce and no restart
-confirmation. llama.cpp may stop the selected model while removing its cache
+**The full engine restart is LM Studio only.** Ollama, llama.cpp and Colibri
+reflect a deletion without one (Colibri lists its store from disk), so their
+`delete_model` actions omit `restart_after` and their capability entries omit
+`restartsOnModelDelete`: no engine bounce and no restart confirmation. Colibri's
+`load_model` does restart: it serves one model per process, so switching models
+is a restart onto the new one. llama.cpp may stop the selected model while removing its cache
 entry, but the router and its other models stay up. Those manifest and
 capability facts have to stay in step across Go and TypeScript, which nothing in
 either type system enforces — so
 `tests/modular/delete-model-restart.test.ts` reads the shipped manifests and
-asserts the pair agrees, and `TestBundledManifestsRestartOnlyLMStudio` guards the
+asserts the pair agrees, and `TestBundledManifestsRestartOnlyWhereNeeded` guards the
 same thing from the Go side.
 
 Several model-action timeouts have to be ordered correctly. For a
@@ -346,8 +349,8 @@ safety-net timeout (`pending-actions.store.ts`). Loaded state carries no
 name-set, not structured details.
 
 The model catalogue is owned by the backend: `engine:catalog` on
-`nvpair-engine-manager` serves the curated Ollama, LM Studio, and llama.cpp
-lists, and searches Hugging Face for llama.cpp, and both the desktop app and
+`nvpair-engine-manager` serves the curated Ollama, LM Studio, llama.cpp, and
+Colibri lists, and searches Hugging Face for llama.cpp and Colibri, and both the desktop app and
 the terminal interface browse it. Electron only relays the call and maps rows
 for the renderer.
 
@@ -482,6 +485,40 @@ Backend settings with no active behavior are intentionally not exposed in the
 UI. A setting should be surfaced only when a backend component consumes it and
 its effect is observable.
 
+## Sandbox
+
+`nvpair-sandbox` is broker-supervised, and the node cards use the parts of it a
+node owns: `sandbox:get-policy` / `sandbox:set-policy` view and save the node's
+OpenShell policy YAML and its digest, `sandbox:get-default-policy` supplies the
+starter policy shown when none exists, `sandbox:get-env` / `sandbox:set-env` edit
+the `NAME=value` pairs handed to every job, and `sandbox:get-cluster-policies`
+reads what each cluster peer reports. `sandbox:get-settings` / `sandbox:set-settings`
+read and write the per-node on/off switch (Settings → Sandbox), the NemoClaw
+provider/model selection, and the on-by-default internet-access preset shown in
+the accordion; a set hands the selection to NemoClaw and adds or removes the
+preset to match the switch, reporting `applied` / `applyError` and
+`internetApplied` / `internetApplyError` without losing the write.
+
+Editing is local-only by design. A remote card renders that node's policy from
+the **local** node's fan-out, so the desktop never holds peer credentials and
+cannot change another node's containment. Peer URLs come from cluster membership
+plus the fixed policy port (`MODULAR_SANDBOX_POLICY_PORT`), which mirrors the
+broker's `sandboxPolicyPort` — a second instance of that constant, and the one
+place a port change can silently diverge.
+
+`sandbox:job-run` and `sandbox:job-list` stay backend- and TUI-facing; the
+accordion configures containment, it does not submit jobs. A disabled node
+refuses `sandbox:job-run` while keeping every read and edit available.
+
+Verified: the bridge relays exactly one `sandbox:*` broker call per channel and
+rejects malformed responses (unit tests), and the service's stdio surface —
+policy round-trip with a stable digest, env validation and persistence, the
+sorted `--env` argv, default-deny on unknown methods, and fan-out that isolates a
+dead peer — against the compiled binary. Not verified here: a job executed in a
+real OpenShell sandbox and a live two-node mTLS fan-out, both of which need a
+container runtime OpenShell can drive; and the accordion rendered in a live
+window. See `services/nvpair-sandbox/README.md`.
+
 ## Current client-side responsibilities
 
 The following responsibilities remain in Personal AI Router because the backend does not
@@ -496,6 +533,7 @@ provide an equivalent client-facing contract:
 | Accumulate and reconcile receiver-side pending invites      | `modular-state.ts`, `modular-supervisor.ts`      |
 | Mirror backend-coupled runtime defaults not yet reported    | `modular-runtime.ts`                             |
 | Collapse a superseded node row before the scanner proves it | `modular-state.ts`, `modular-runtime.ts`         |
+| Address a sandbox peer from membership plus the fixed port  | `NodeSandboxSection.tsx`, `modular-runtime.ts`   |
 
 These are current integration boundaries. Do not add compatibility shims or
 duplicate backend services around them.
